@@ -99,7 +99,7 @@ The selected file is mounted at `/etc/dcgm-exporter/operator/config/dcgm-exporte
 
 For GPUCluster workload attribution, set `sources.dra.mode: kubernetes` and set `enrichment.dra: auto` on the metrics entry in the native file.
 
-The existing `dcgmExporter.config` field still selects the custom metrics CSV. When using a custom CSV with native configuration, keep that selector enabled and set the metrics file path to `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv` in the native file. On `ClusterPolicy`, native Pod UID or label enrichment also requires the matching `dcgmExporter.enablePodUID` or `dcgmExporter.enablePodLabels` opt-in; configure the label allowlist as needed.
+The existing `dcgmExporter.config` field still selects the custom metrics CSV. When using a custom CSV with native configuration, keep that selector enabled and set the metrics file path to `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv` in the native file. On `ClusterPolicy`, grant the exporter permission to read Pods by enabling `dcgmExporter.enablePodUID` or `dcgmExporter.enablePodLabels` (or the equivalent exporter override). Configure the label allowlist as needed.
 
 Put the exporter web policy and referenced certificates in a Secret in the GPU
 Operator namespace. Select the web policy key with `dcgmExporter.webConfig`.

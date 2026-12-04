@@ -49,7 +49,7 @@ spec:
     config:
       name: ""
     # Optional complete v2 config from an immutable ConfigMap in the Operator namespace.
-    # Use a new ConfigMap name for each revision so Pods roll and the previous revision stays available.
+    # Use a new ConfigMap name for each revision to update the Pod template and the previous revision stays available.
     # nativeConfig:
     #   name: dcgm-exporter-config-v2-1
     #   key: dcgm-exporter.yaml
