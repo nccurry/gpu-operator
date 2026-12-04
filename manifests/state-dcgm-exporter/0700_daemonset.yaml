@@ -109,10 +109,8 @@ spec:
           claims:
           - name: admin-gpus
         volumeMounts:
-        {{- if .ConfigFilePath }}
-        - name: {{ .ConfigVolumeName }}
-          readOnly: true
-          mountPath: {{ .ConfigFileDirectory }}
+        {{- with .ConfigVolumeMount }}
+        - {{ . | toJson }}
         {{- end }}
         {{- with .WebConfigMount }}
         - {{ . | toJson }}
@@ -131,21 +129,8 @@ spec:
           mountPath: {{ .HPCJobMappingDir }}
         {{- end }}
       volumes:
-      {{- if .ConfigFilePath }}
-      - name: {{ .ConfigVolumeName }}
-        {{- if .NativeConfigName }}
-        configMap:
-          name: {{ .NativeConfigName | quote }}
-          items:
-          - key: {{ .NativeConfigKey | quote }}
-            path: {{ .ConfigFileName }}
-        {{- else }}
-        downwardAPI:
-          items:
-          - fieldRef:
-              fieldPath: {{ printf "metadata.annotations['%s']" .ConfigAnnotation | quote }}
-            path: {{ .ConfigFileName }}
-        {{- end }}
+      {{- with .ConfigVolume }}
+      - {{ . | toJson }}
       {{- end }}
       {{- with .WebConfigVolume }}
       - {{ . | toJson }}
