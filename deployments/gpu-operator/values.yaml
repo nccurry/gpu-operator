@@ -429,7 +429,7 @@ dcgmExporter:
   #     DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
   #     DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
 
-  # Reference a Secret containing a Prometheus web config and any server certificate
+  # Reference a Secret containing the exporter web configuration and any server certificate
   # files it names. The selected key is mounted under
   # /etc/dcgm-exporter/operator/web-config. The exporter probes remain on HTTP.
   webConfig:

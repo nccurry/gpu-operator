@@ -140,6 +140,8 @@ func main() {
 		WebhookServer:                 webhookServer,
 		Cache:                         operatorcache.Options(operatorNamespace),
 		NewCache:                      operatorcache.New,
+		// A named Secret lookup should not cache every Secret in the namespace.
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 	}
 
 	if enableLeaderElection && int(renewDeadline) != 0 {

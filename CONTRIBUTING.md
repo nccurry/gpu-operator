@@ -167,6 +167,14 @@ make validate-modules           # verify that go.mod and go.sum are up-to-date
 make check-third-party-notices  # verify that `THIRD_PARTY_NOTICES.md` is up-to-date
 ```
 
+### Refresh the DCGM Exporter deployment defaults
+
+Run `make update-dcgm-exporter-deployment-defaults` with Helm, Python 3, and
+PyYAML installed. The generator verifies the pinned exporter chart archive and
+updates the port and probe defaults in `internal/dcgmexporter/deployment_defaults.json`.
+CI repeats the command and checks the committed file. For local chart testing,
+set `DCGM_EXPORTER_CHART=/path/to/chart.tgz`.
+
 ## <a name="signing"></a>Signing your work
 
 Want to hack on the NVIDIA GPU Operator? Awesome!

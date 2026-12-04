@@ -63,29 +63,80 @@ func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec, metricsPor
 	collectorPath := r.Options.MetricsFilePath
 	hpcMount := r.Options.HPCJobMappingDir
 	options := []protectedOption{
-		{ConfigFileEnvName, []string{"--config-file", "-config-file"}, false, ConfigFilePath, exactOption(ConfigFilePath)},
+		{
+			envName:      ConfigFileEnvName,
+			flags:        []string{"--config-file", "-config-file"},
+			managedValue: ConfigFilePath,
+			accepts:      exactOption(ConfigFilePath),
+		},
 		listenerOption(metricsPort),
-		{webConfigFileEnvName, []string{"--web-config-file", "-web-config-file"}, false, r.Options.WebConfigFilePath, exactOption(r.Options.WebConfigFilePath)},
-		{"DCGM_EXPORTER_SYSTEMD_SOCKET", []string{"--web-systemd-socket", "-web-systemd-socket"}, true, "false", func(value string) bool {
-			enabled, err := strconv.ParseBool(value)
-			return err == nil && !enabled
-		}},
-		{"DCGM_POD_RESOURCES_KUBELET_SOCKET", []string{"--pod-resources-kubelet-socket", "-pod-resources-kubelet-socket"}, false, PodResourcesSocket, exactOption(PodResourcesSocket)},
-		{metricsCollectorsEnvName, collectorsFlags, false, collectorPath, func(value string) bool {
-			if r.Options.MetricsConfigName != "" {
-				return value == collectorPath
-			}
-			return value != "" && value != oldMetricsFilePath
-		}},
-		{configMapDataEnvName, configMapDataFlags, false, collectorPath, func(value string) bool {
-			return r.Options.MetricsConfigName == "" || !usesConfigMapData(value)
-		}},
-		{hpcMappingEnvName, hpcMappingFlags, false, hpcMount, func(value string) bool {
-			return hpcMount == "" || value == "" || value == hpcMount
-		}},
-		{enableDRAEnvName, enableDRAFlags, true, "workload default", nil},
-		{kubernetesEnvName, kubernetesFlags, true, "workload default", nil},
-		{containerLabelsEnvName, containerLabelsFlags, true, "false", nil},
+		{
+			envName:      webConfigFileEnvName,
+			flags:        []string{"--web-config-file", "-web-config-file"},
+			managedValue: r.Options.WebConfigFilePath,
+			accepts:      exactOption(r.Options.WebConfigFilePath),
+		},
+		{
+			envName:      "DCGM_EXPORTER_SYSTEMD_SOCKET",
+			flags:        []string{"--web-systemd-socket", "-web-systemd-socket"},
+			boolean:      true,
+			managedValue: "false",
+			accepts: func(value string) bool {
+				enabled, err := strconv.ParseBool(value)
+				return err == nil && !enabled
+			},
+		},
+		{
+			envName:      "DCGM_POD_RESOURCES_KUBELET_SOCKET",
+			flags:        []string{"--pod-resources-kubelet-socket", "-pod-resources-kubelet-socket"},
+			managedValue: PodResourcesSocket,
+			accepts:      exactOption(PodResourcesSocket),
+		},
+		{
+			envName:      metricsCollectorsEnvName,
+			flags:        collectorsFlags,
+			managedValue: collectorPath,
+			accepts: func(value string) bool {
+				if r.Options.MetricsConfigName != "" {
+					return value == collectorPath
+				}
+				return value != "" && value != oldMetricsFilePath
+			},
+		},
+		{
+			envName:      configMapDataEnvName,
+			flags:        configMapDataFlags,
+			managedValue: collectorPath,
+			accepts: func(value string) bool {
+				return r.Options.MetricsConfigName == "" || !usesConfigMapData(value)
+			},
+		},
+		{
+			envName:      hpcMappingEnvName,
+			flags:        hpcMappingFlags,
+			managedValue: hpcMount,
+			accepts: func(value string) bool {
+				return hpcMount == "" || value == "" || value == hpcMount
+			},
+		},
+		{
+			envName:      enableDRAEnvName,
+			flags:        enableDRAFlags,
+			boolean:      true,
+			managedValue: "workload default",
+		},
+		{
+			envName:      kubernetesEnvName,
+			flags:        kubernetesFlags,
+			boolean:      true,
+			managedValue: "workload default",
+		},
+		{
+			envName:      containerLabelsEnvName,
+			flags:        containerLabelsFlags,
+			boolean:      true,
+			managedValue: "false",
+		},
 	}
 
 	if err := r.filterOptions(spec, append(options, r.sharedOptions()...)); err != nil {
@@ -112,11 +163,26 @@ func listenerOption(port int32) protectedOption {
 // sharedOptions includes values used for workload decisions on either exporter release path.
 func (r *ResolvedConfig) sharedOptions() []protectedOption {
 	return []protectedOption{
-		{podUIDEnvName, podUIDFlags, true, "workload default", nil},
-		{podLabelsEnvName, podLabelsFlags, true, "workload default", nil},
-		{remoteHostEngineEnvName, remoteHostEngineFlags, false, r.Options.HostEngine, func(value string) bool {
-			return strings.TrimSpace(value) != ""
-		}},
+		{
+			envName:      podUIDEnvName,
+			flags:        podUIDFlags,
+			boolean:      true,
+			managedValue: "workload default",
+		},
+		{
+			envName:      podLabelsEnvName,
+			flags:        podLabelsFlags,
+			boolean:      true,
+			managedValue: "workload default",
+		},
+		{
+			envName:      remoteHostEngineEnvName,
+			flags:        remoteHostEngineFlags,
+			managedValue: r.Options.HostEngine,
+			accepts: func(value string) bool {
+				return strings.TrimSpace(value) != ""
+			},
+		},
 	}
 }
 
@@ -252,10 +318,11 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 		}
 
 		r.effectiveArgs = append(r.effectiveArgs, flag+"="+input.value)
-		// Leave a supported dynamic address for the kubelet to expand.
+		// Pin the value if the Operator expanded it for validation.
 		if input.known && (token.known && token.value != raw || separate && input.value != args[i]) {
 			r.Args = append(r.Args, literalOption(flag+"="+input.value))
 		} else {
+			// Leave a supported dynamic address for the kubelet to expand.
 			r.Args = append(r.Args, rawArgument)
 			if separate {
 				r.Args = append(r.Args, args[i])
@@ -274,11 +341,16 @@ func (r *ResolvedConfig) keepOption(option protectedOption, field string, value 
 		_, err := strconv.ParseBool(value.value)
 		valid = err == nil
 	}
-	if valid || !value.known && option.envName == remoteHostEngineEnvName && r.Options.HostNetwork {
+	// The kubelet can supply a remote address the Operator cannot resolve.
+	if valid || !value.known && option.envName == remoteHostEngineEnvName {
 		return true
 	}
 
-	r.Warnings = append(r.Warnings, ConfigWarning{Field: field, ManagedValue: option.managedValue})
+	warning := ConfigWarning{Field: field, ManagedValue: option.managedValue}
+	if option.envName == ConfigFileEnvName {
+		warning.Replacement = configField
+	}
+	r.Warnings = append(r.Warnings, warning)
 	return false
 }
 
@@ -440,37 +512,14 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 	return value, explicit
 }
 
-// effectiveBoolOption reads the pod metadata setting the exporter will use after applying flags
-// and environment variables.
+// effectiveBoolOption reads a checked flag or environment override for an exporter switch.
 func effectiveBoolOption(defaultValue bool, args []string, env []gpuv1.EnvVar, envName string, flags ...string) bool {
-	value := defaultValue
-	for _, variable := range env {
-		if variable.Name == envName {
-			if parsed, err := strconv.ParseBool(variable.Value); err == nil {
-				value = parsed
-			}
+	if raw, explicit := effectiveStringOption(args, env, envName, flags...); explicit {
+		if value, err := strconv.ParseBool(raw); err == nil {
+			return value
 		}
 	}
-
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		for _, flag := range flags {
-			if arg == flag {
-				value = true
-				break
-			}
-			if raw, ok := strings.CutPrefix(arg, flag+"="); ok {
-				if parsed, err := strconv.ParseBool(raw); err == nil {
-					value = parsed
-				}
-				break
-			}
-		}
-	}
-
-	return value
+	return defaultValue
 }
 
 // serviceAddress checks that Prometheus can reach the exporter through the metrics Service.

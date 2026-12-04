@@ -52,7 +52,7 @@ const (
 	// DefaultMetricsFilePath is the default metrics list included in the exporter image.
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
-	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
+	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/" + metricsConfigKey
 	// HealthPortName is the named port used by the exporter HTTP probes.
 	HealthPortName = "health"
 
@@ -98,11 +98,6 @@ func baseConfig(options ConfigOptions) (map[string]any, error) {
 		return nil, err
 	}
 
-	metricsFile := options.MetricsFilePath
-	if metricsFile == "" {
-		metricsFile = DefaultMetricsFilePath
-	}
-
 	draEnrichment := any(false)
 	if options.DRA {
 		draEnrichment = "auto"
@@ -131,10 +126,11 @@ func baseConfig(options ConfigOptions) (map[string]any, error) {
 	if options.PodUID || options.PodLabels || len(options.PodLabelAllow) > 0 {
 		kubernetes := nestedMap(sources, "kubernetes")
 		kubernetes["pod_uid"] = options.PodUID
-		kubernetes["pod_labels"] = map[string]any{
-			"enabled": options.PodLabels,
-			"allow":   allow,
+		labels := map[string]any{"enabled": options.PodLabels}
+		if len(allow) > 0 {
+			labels["allow"] = allow
 		}
+		kubernetes["pod_labels"] = labels
 	}
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
@@ -157,7 +153,7 @@ func baseConfig(options ConfigOptions) (map[string]any, error) {
 		"metrics": []any{
 			map[string]any{
 				"name":  "default",
-				"file":  metricsFile,
+				"file":  options.MetricsFilePath,
 				"every": "30s",
 				"enrichment": map[string]any{
 					"kubernetes": "auto",

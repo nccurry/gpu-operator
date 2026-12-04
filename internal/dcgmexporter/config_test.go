@@ -42,7 +42,7 @@ func renderConfigFixture(options ConfigOptions) ([]byte, error) {
 
 // TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
-	configYAML, err := renderConfigFixture(ConfigOptions{})
+	configYAML, err := renderConfigFixture(ConfigOptionsFromSpec(&gpuv1.DCGMExporterSpec{}, "", false, false))
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
