@@ -347,6 +347,8 @@ dcgmExporter:
   # replaces the entire container security context, so {} drops privileged mode.
   # For pod and DRA attribution, the exporter user must be able to connect to
   # the kubelet pod-resources socket. Check workload labels after changing UID.
+  # For a non-root exporter using webConfig, set daemonsets.podSecurityContext.fsGroup
+  # so the exporter can read the group-readable web configuration Secret.
   # securityContext:
   #   privileged: true
   hostPID: false

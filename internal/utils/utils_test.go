@@ -71,8 +71,10 @@ func TestParseMaxUnavailable(t *testing.T) {
 		})
 	}
 
-	_, err := ParseMaxUnavailable("10%abc")
-	assert.Error(t, err)
+	for _, value := range []string{"10%abc", "abc%", "101%", "0", "-1"} {
+		_, err := ParseMaxUnavailable(value)
+		assert.Error(t, err, "value %q", value)
+	}
 }
 
 func TestGetObjectHashIgnoreEmptyKeys(t *testing.T) {

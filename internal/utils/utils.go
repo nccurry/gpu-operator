@@ -150,16 +150,17 @@ func SetEnvVar(envvars []string, key, value string) []string {
 	return append(envvars, key+"="+value)
 }
 
-// ParseMaxUnavailable converts the DaemonSet maxUnavailable string while preserving
-// its numeric-versus-percentage representation. Numeric values must fit in int32.
+// ParseMaxUnavailable converts a positive DaemonSet limit expressed as a count or percentage.
 func ParseMaxUnavailable(value string) (intstr.IntOrString, error) {
-	if strings.HasSuffix(value, "%") {
-		return intstr.Parse(value), nil
+	number, percent := strings.CutSuffix(value, "%")
+	count, err := strconv.ParseInt(number, 10, 32)
+	if err != nil || count <= 0 || (percent && count > 100) {
+		return intstr.IntOrString{}, fmt.Errorf("maxUnavailable must be a positive count or a percentage from 1%% to 100%%, got %q", value)
 	}
-	if _, err := strconv.ParseInt(value, 10, 32); err != nil {
-		return intstr.IntOrString{}, err
+	if percent {
+		return intstr.FromString(value), nil
 	}
-	return intstr.Parse(value), nil
+	return intstr.FromInt32(int32(count)), nil
 }
 
 // WriteFileAtomically writes content to the specified file via a temp file + rename,

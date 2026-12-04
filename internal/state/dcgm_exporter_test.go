@@ -215,7 +215,7 @@ func TestDCGMExporterRollingUpdateSettings(t *testing.T) {
 		"default": {},
 		"number":  {maxUnavailable: "3", wantType: intstr.Int, wantInt: 3},
 		"percent": {maxUnavailable: "25%", wantType: intstr.String, wantString: "25%"},
-		"invalid": {maxUnavailable: "10%abc", wantError: true},
+		"invalid": {maxUnavailable: "abc%", wantError: true},
 	}
 
 	for name, tc := range testCases {
