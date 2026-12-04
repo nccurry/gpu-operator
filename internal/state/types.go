@@ -110,8 +110,8 @@ type dcgmExporterRenderData struct {
 	PodAnnotations               map[string]string
 	NativeConfigName             string
 	NativeConfigKey              string
-	WebConfigSecretName          string
-	WebConfigMountDirectory      string
+	WebConfigVolume              *corev1.Volume
+	WebConfigMount               *corev1.VolumeMount
 	HPCJobMappingDir             string
 	HostPID                      bool
 	HostNetwork                  bool

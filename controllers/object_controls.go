@@ -2071,19 +2071,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 			MountPath: dcgmexporter.ConfigFileDirectory,
 		})
 		if webConfig != nil {
-			webConfigVolume := corev1.Volume{
-				Name: dcgmexporter.WebConfigVolumeName,
-				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName:  webConfig.Name,
-					DefaultMode: ptr.To[int32](0440),
-				}},
-			}
-			upsertPodVolume(&obj.Spec.Template.Spec, webConfigVolume)
-			upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
-				Name:      dcgmexporter.WebConfigVolumeName,
-				ReadOnly:  true,
-				MountPath: dcgmexporter.WebConfigDirectory,
-			})
+			upsertPodVolume(&obj.Spec.Template.Spec, webConfig.Volume())
+			upsertContainerVolumeMount(container, dcgmexporter.WebConfigVolumeMount())
 		}
 	}
 

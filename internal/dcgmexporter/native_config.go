@@ -59,6 +59,21 @@ type WebConfigReference struct {
 	Name string
 }
 
+// Volume returns the shared read-only Secret projection for the exporter web config.
+func (config WebConfigReference) Volume() corev1.Volume {
+	return corev1.Volume{
+		Name: WebConfigVolumeName,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: config.Name, DefaultMode: new(int32(0440)),
+		}},
+	}
+}
+
+// WebConfigVolumeMount mounts the web policy and its certificate files together.
+func WebConfigVolumeMount() corev1.VolumeMount {
+	return corev1.VolumeMount{Name: WebConfigVolumeName, ReadOnly: true, MountPath: WebConfigDirectory}
+}
+
 // ValidateNativeConfigSelector checks selector requirements that older CRDs may not enforce.
 func ValidateNativeConfigSelector(selector *corev1.ConfigMapKeySelector) error {
 	if selector == nil {

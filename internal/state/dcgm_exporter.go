@@ -201,8 +201,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		renderData.NativeConfigKey = nativeConfig.Key
 	}
 	if webConfig != nil {
-		renderData.WebConfigSecretName = webConfig.Name
-		renderData.WebConfigMountDirectory = dcgmexporter.WebConfigDirectory
+		volume, mount := webConfig.Volume(), dcgmexporter.WebConfigVolumeMount()
+		renderData.WebConfigVolume, renderData.WebConfigMount = &volume, &mount
 	}
 	return renderData, nil
 }

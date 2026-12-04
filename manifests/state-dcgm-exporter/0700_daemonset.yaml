@@ -115,10 +115,8 @@ spec:
           readOnly: true
           mountPath: {{ .ConfigFileDirectory }}
         {{- end }}
-        {{- if .WebConfigSecretName }}
-        - name: dcgm-exporter-web-config
-          readOnly: true
-          mountPath: {{ .WebConfigMountDirectory }}
+        {{- with .WebConfigMount }}
+        - {{ . | toJson }}
         {{- end }}
         - name: pod-gpu-resources
           readOnly: true
@@ -150,11 +148,8 @@ spec:
             path: {{ .ConfigFileName }}
         {{- end }}
       {{- end }}
-      {{- if .WebConfigSecretName }}
-      - name: dcgm-exporter-web-config
-        secret:
-          secretName: {{ .WebConfigSecretName | quote }}
-          defaultMode: 288
+      {{- with .WebConfigVolume }}
+      - {{ . | toJson }}
       {{- end }}
       - name: pod-gpu-resources
         hostPath:
