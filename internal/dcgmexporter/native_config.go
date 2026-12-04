@@ -34,12 +34,12 @@ import (
 
 // NativeConfigOptions describes Operator-managed facilities available to a native config.
 type NativeConfigOptions struct {
-	HostNetwork       bool
-	RequireHostEngine bool
-	DRA               bool
-	MetricsConfigName string
-	HPCJobMappingDir  string
-	WebConfigFilePath string
+	HostNetwork          bool
+	RequireHostEngine    bool
+	DRA                  bool
+	CustomMetricsEnabled bool
+	HPCJobMappingDir     string
+	WebConfigFilePath    string
 }
 
 // NativeConfigFeatures describes workload facilities requested by a native config.
@@ -57,6 +57,21 @@ type NativeConfigReference struct {
 // WebConfigReference contains the validated Secret selected for exporter web TLS and auth.
 type WebConfigReference struct {
 	Name string
+}
+
+// Volume returns the shared read-only Secret projection for the exporter web config.
+func (config WebConfigReference) Volume() corev1.Volume {
+	return corev1.Volume{
+		Name: WebConfigVolumeName,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: config.Name, DefaultMode: new(int32(0440)),
+		}},
+	}
+}
+
+// WebConfigVolumeMount mounts the web policy and its certificate files together.
+func WebConfigVolumeMount() corev1.VolumeMount {
+	return corev1.VolumeMount{Name: WebConfigVolumeName, ReadOnly: true, MountPath: WebConfigDirectory}
 }
 
 // ValidateNativeConfigSelector checks selector requirements that older CRDs may not enforce.
@@ -215,7 +230,7 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 		return features, fmt.Errorf("dcgmExporter.nativeConfig.server.listen_health must bind the Operator health port %d for the selected networking mode", healthPort)
 	}
 
-	if err := validateNativeMetricsFiles(config, options.MetricsConfigName != ""); err != nil {
+	if err := validateNativeMetricsFiles(config, options.CustomMetricsEnabled); err != nil {
 		return features, err
 	}
 

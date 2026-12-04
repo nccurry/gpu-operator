@@ -1050,17 +1050,6 @@ func setNRIPluginAnnotation(o *metav1.ObjectMeta, cdiConfig *gpuv1.CDIConfigSpec
 }
 
 func TransformDCGMExporterService(obj *corev1.Service, config *gpuv1.ClusterPolicySpec) error {
-	metricsServicePortCount := 0
-	for i := range obj.Spec.Ports {
-		if obj.Spec.Ports[i].Name != "gpu-metrics" {
-			continue
-		}
-		obj.Spec.Ports[i].TargetPort = intstr.FromString(dcgmexporter.MetricsPortName)
-		metricsServicePortCount++
-	}
-	if metricsServicePortCount != 1 {
-		return fmt.Errorf("expected one dcgm-exporter Service port named gpu-metrics, got %d", metricsServicePortCount)
-	}
 	if len(config.DCGMExporter.Annotations) > 0 {
 		if obj.Annotations == nil {
 			obj.Annotations = make(map[string]string)
@@ -1906,7 +1895,7 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 			WebConfigFilePath: options.WebConfigFilePath,
 		}
 		if config.DCGMExporter.MetricsConfig != nil {
-			nativeOptions.MetricsConfigName = config.DCGMExporter.MetricsConfig.Name
+			nativeOptions.CustomMetricsEnabled = config.DCGMExporter.MetricsConfig.Name != ""
 		}
 		nativeConfig, err = dcgmexporter.ResolveNativeConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.NativeConfig, nativeOptions)
 		if err != nil {
@@ -2073,19 +2062,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 			MountPath: dcgmexporter.ConfigFileDirectory,
 		})
 		if webConfig != nil {
-			webConfigVolume := corev1.Volume{
-				Name: dcgmexporter.WebConfigVolumeName,
-				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName:  webConfig.Name,
-					DefaultMode: ptr.To[int32](0440),
-				}},
-			}
-			upsertPodVolume(&obj.Spec.Template.Spec, webConfigVolume)
-			upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
-				Name:      dcgmexporter.WebConfigVolumeName,
-				ReadOnly:  true,
-				MountPath: dcgmexporter.WebConfigDirectory,
-			})
+			upsertPodVolume(&obj.Spec.Template.Spec, webConfig.Volume())
+			upsertContainerVolumeMount(container, dcgmexporter.WebConfigVolumeMount())
 		}
 	}
 
