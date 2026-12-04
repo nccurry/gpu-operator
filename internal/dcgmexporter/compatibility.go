@@ -18,6 +18,7 @@ package dcgmexporter
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -100,6 +101,7 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 			HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(9400)},
 		}}
 	}
+	container.Ports = slices.DeleteFunc(container.Ports, func(port corev1.ContainerPort) bool { return port.Name == HealthPortName })
 	container.Ports = mergeContainerPorts(container.Ports, []corev1.ContainerPort{{Name: MetricsPortName, ContainerPort: 9400}})
 	container.StartupProbe = probe()
 	container.StartupProbe.PeriodSeconds = 5
