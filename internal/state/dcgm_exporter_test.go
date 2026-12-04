@@ -60,7 +60,7 @@ func restMapperWithServiceMonitor(present bool) meta.RESTMapper {
 
 func newTestDCGMExporterState(t *testing.T, serviceMonitorCRD bool) *configurableState {
 	t.Helper()
-	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:test")
+	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
 	client := fake.NewClientBuilder().
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD)).
 		Build()
@@ -79,7 +79,7 @@ func exporterCR(spec *nvidiav1.DCGMExporterSpec) *nvidiav1alpha1.GPUCluster {
 func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	// Enabled nil -> enabled by default for the exporter.
-	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.5.3"})
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0"})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
@@ -112,7 +112,7 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	require.NoError(t, err)
 	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
 	require.NoError(t, err)
-	assert.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3", ctr.Image)
+	assert.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0", ctr.Image)
 	env := envMap(ctr.Env)
 	assert.Equal(t, dcgmexporter.ConfigFilePath, env[dcgmexporter.ConfigFileEnvName])
 	assert.NotContains(t, env, "DCGM_EXPORTER_LISTEN")
@@ -777,6 +777,50 @@ func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
 	assert.Equal(t, "namespace", metricRelabelings[0].(map[string]any)["targetLabel"])
 }
 
+func TestDCGMExporterServiceAnnotations(t *testing.T) {
+	cases := map[string]struct {
+		annotations map[string]string
+		expected    map[string]string
+	}{
+		"default annotations": {
+			expected: map[string]string{"prometheus.io/scrape": "true"},
+		},
+		"merge custom annotations": {
+			annotations: map[string]string{
+				"prometheus.io/port": "9400",
+				"prometheus.io/path": "/metrics",
+			},
+			expected: map[string]string{
+				"prometheus.io/scrape": "true",
+				"prometheus.io/port":   "9400",
+				"prometheus.io/path":   "/metrics",
+			},
+		},
+		"override default scrape annotation": {
+			annotations: map[string]string{"prometheus.io/scrape": "false"},
+			expected:    map[string]string{"prometheus.io/scrape": "false"},
+		},
+		"override default scrape annotation with empty value": {
+			annotations: map[string]string{"prometheus.io/scrape": ""},
+			expected:    map[string]string{"prometheus.io/scrape": ""},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Annotations: tc.annotations})
+			for range 2 {
+				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+				require.NoError(t, err)
+				svc := findByKind(objs, "Service")
+				require.NotNil(t, svc)
+				assert.Equal(t, tc.expected, svc.GetAnnotations())
+				assert.Equal(t, tc.annotations, findDaemonSet(t, objs).Spec.Template.Annotations)
+			}
+		})
+	}
+}
+
 func TestDCGMExporterServiceType(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -795,4 +839,28 @@ func TestDCGMExporterServiceType(t *testing.T) {
 	assert.Equal(t, "NodePort", svcType)
 	itpValue, _, _ := unstructured.NestedString(svc.Object, "spec", "internalTrafficPolicy")
 	assert.Equal(t, "Local", itpValue)
+}
+
+func TestDCGMExporterLegacyPin(t *testing.T) {
+	s := newTestDCGMExporterState(t, false)
+	spec := &nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-metrics"},
+		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom/exporter.yaml"}},
+	}
+	objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
+	require.NoError(t, err)
+	pod := findDaemonSet(t, objs).Spec.Template
+	ctr := pod.Spec.Containers[0]
+	for _, probe := range []*corev1.Probe{ctr.StartupProbe, ctr.LivenessProbe, ctr.ReadinessProbe} {
+		require.Equal(t, "/health", probe.HTTPGet.Path)
+		require.Equal(t, 9400, probe.HTTPGet.Port.IntValue())
+	}
+	require.NotContains(t, pod.Annotations, dcgmexporter.ConfigAnnotation)
+	require.Contains(t, ctr.Env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom/exporter.yaml"})
+	require.Contains(t, ctr.Env, corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: dcgmexporter.CustomMetricsFilePath})
+	require.Contains(t, ctr.Env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
+	for _, volume := range pod.Spec.Volumes {
+		require.NotEqual(t, dcgmexporter.ConfigVolumeName, volume.Name)
+	}
 }

@@ -86,12 +86,14 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
-        {{- range .DCGMExporter.Spec.Env }}
+        {{- range .Env }}
         - name: {{ .Name }}
           value: {{ .Value | quote }}
         {{- end }}
+        {{- if .DedicatedHealth }}
         - name: {{ .ConfigFileEnvName }}
           value: {{ .ConfigFilePath | quote }}
+        {{- end }}
         {{- with .DCGMExporter.Spec.SecurityContext }}
         securityContext: {{ . | toJson }}
         {{- else }}
@@ -114,9 +116,11 @@ spec:
           claims:
           - name: admin-gpus
         volumeMounts:
+        {{- if .DedicatedHealth }}
         - name: {{ .ConfigVolumeName }}
           readOnly: true
           mountPath: {{ .ConfigFileDirectory }}
+        {{- end }}
         {{- if .WebConfigSecretName }}
         - name: dcgm-exporter-web-config
           readOnly: true
@@ -136,6 +140,7 @@ spec:
           mountPath: {{ .HPCJobMappingDir }}
         {{- end }}
       volumes:
+      {{- if .DedicatedHealth }}
       - name: {{ .ConfigVolumeName }}
         {{- if .NativeConfigName }}
         configMap:
@@ -150,6 +155,7 @@ spec:
               fieldPath: {{ printf "metadata.annotations['%s']" .ConfigAnnotation | quote }}
             path: {{ .ConfigFileName }}
         {{- end }}
+      {{- end }}
       {{- if .WebConfigSecretName }}
       - name: dcgm-exporter-web-config
         secret:

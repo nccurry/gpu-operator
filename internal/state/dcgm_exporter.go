@@ -75,7 +75,12 @@ func NewStateDCGMExporter(
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
-	if err := dcgmexporter.ValidateUserOverrides(spec.Args, spec.Env); err != nil {
+	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(imagePath)
+	if dedicatedHealth {
+		if err := dcgmexporter.ValidateUserOverrides(spec.Args, spec.Env); err != nil {
+			return nil, err
+		}
+	} else if err := dcgmexporter.ValidateLegacyConfig(spec); err != nil {
 		return nil, err
 	}
 
@@ -129,21 +134,29 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		configOptions.HostNetwork = nativeConfig.Features.HostNetwork
 	}
 	containerDefaults := &corev1.Container{}
-	if err := dcgmexporter.ApplyDeploymentDefaults(containerDefaults, configOptions.HostNetwork); err != nil {
-		return nil, err
-	}
-	generatedConfig, err := dcgmexporter.RenderConfig(configOptions)
-	if err != nil {
-		return nil, err
+	if dedicatedHealth {
+		if err := dcgmexporter.ApplyDeploymentDefaults(containerDefaults, configOptions.HostNetwork); err != nil {
+			return nil, err
+		}
+	} else {
+		dcgmexporter.ApplyLegacyDeploymentDefaults(containerDefaults)
 	}
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	if nativeConfig != nil {
+	env := spec.Env
+	switch {
+	case !dedicatedHealth:
+		env = dcgmexporter.LegacyEnv(configOptions, env)
+	case nativeConfig != nil:
 		if _, exists := podAnnotations[dcgmexporter.ConfigAnnotation]; exists {
 			return nil, fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", dcgmexporter.ConfigAnnotation)
 		}
-	} else {
+	default:
+		generatedConfig, err := dcgmexporter.RenderConfig(configOptions)
+		if err != nil {
+			return nil, err
+		}
 		if err := dcgmexporter.ValidateConfigAnnotation(generatedConfig, podAnnotations); err != nil {
 			return nil, err
 		}
@@ -170,6 +183,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
 		UpdateStrategy:               updateStrategy,
+		DedicatedHealth:              dedicatedHealth,
+		Env:                          env,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
