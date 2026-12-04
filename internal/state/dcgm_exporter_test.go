@@ -152,6 +152,32 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.Equal(t, "admin-gpus", ctr.Resources.Claims[0].Name)
 }
 
+// TestDCGMExporterPodSecurityContext checks that GPUCluster applies configured Pod security
+// settings to the exporter and leaves the context absent when no settings are supplied.
+func TestDCGMExporterPodSecurityContext(t *testing.T) {
+	testCases := map[string]*corev1.PodSecurityContext{
+		"unset": nil,
+		"configured": {
+			FSGroup:            new(int64(2000)),
+			SupplementalGroups: []int64{3000},
+		},
+	}
+
+	for name, securityContext := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{})
+			cr.Spec.Daemonsets.PodSecurityContext = securityContext
+
+			objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			podSpec := findDaemonSet(t, objects).Spec.Template.Spec
+			assert.Equal(t, securityContext, podSpec.SecurityContext)
+		})
+	}
+}
+
 func TestDCGMExporterDisabled(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Enabled: new(false)})
