@@ -103,3 +103,23 @@ this name.
 {{- define "gpu-operator.gpucluster-name" -}}
 gpu-cluster
 {{- end }}
+
+{{/*
+Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
+*/}}
+{{- define "gpu-operator.dcgmExporterConfig" -}}
+{{- $spec := dict -}}
+{{- range $key, $value := pick . "enablePodLabels" "enablePodUID" "podLabelAllowlistRegex" "rbac" -}}
+{{- if ne $value nil -}}
+{{- $_ := set $spec $key $value -}}
+{{- end -}}
+{{- end -}}
+{{- with .config -}}
+{{- with omit . "create" "data" -}}
+{{- $_ := set $spec "config" . -}}
+{{- end -}}
+{{- end -}}
+{{- with $spec -}}
+{{- toYaml . -}}
+{{- end -}}
+{{- end -}}
