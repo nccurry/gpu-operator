@@ -122,3 +122,27 @@ func TestExporterOptionsKeepStringValuesAndTerminators(t *testing.T) {
 	_, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
 	require.ErrorContains(t, err, "must use '=' to specify an unrecognized option immediately before '--'")
 }
+
+// TestExporterRepairsBracketedIPv4 checks both managed listeners use bindable address forms.
+func TestExporterRepairsBracketedIPv4(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{
+		Args: []string{"--address=[0.0.0.0]:9400"},
+		Config: configOptionsJSON(t, `
+server:
+  listen_health: "[0.0.0.0]:9401"
+outputs:
+  prometheus:
+    listen: "[::]:9400"
+`),
+	}
+	resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+	require.NoError(t, err)
+	assert.Empty(t, resolved.Args)
+	config := parseConfig(t, resolved.ConfigYAML)
+	assert.Equal(t, ":9401", nestedMap(config, "server")["listen_health"])
+	assert.Equal(t, "[::]:9400", nestedMap(nestedMap(config, "outputs"), "prometheus")["listen"])
+	assert.ElementsMatch(t, []ConfigWarning{
+		{Field: "--address", ManagedValue: ":9400"},
+		{Field: "dcgmExporter.config.server.listen_health", ManagedValue: ":9401"},
+	}, resolved.Warnings)
+}

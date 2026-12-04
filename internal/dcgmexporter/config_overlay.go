@@ -104,7 +104,7 @@ func (r *ResolvedConfig) protectServer(config, base map[string]any, metricsPort 
 
 		host, port, err := net.SplitHostPort(address)
 		_, healthPort, _ := net.SplitHostPort(health)
-		return err == nil && port == healthPort && wildcardHost(host)
+		return err == nil && port == healthPort && wildcardHost(address, host)
 	})
 	r.keepConfigValue(server, "web_config_file", "server.web_config_file", base["web_config_file"], exactConfigValue(r.Options.WebConfigFilePath))
 	if _, exists := server["systemd_socket"]; exists {

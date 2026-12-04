@@ -19,6 +19,7 @@ package dcgmexporter
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,7 +123,15 @@ func (r *ResolvedConfig) sharedOptions() []protectedOption {
 // filterOptions evaluates known settings with the same literal expansions used at runtime.
 func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []protectedOption) error {
 	expansion := optionExpansion{env: make(map[string]expandedValue)}
-	for _, variable := range spec.Env {
+	if err := r.filterEnv(spec.Env, options, &expansion); err != nil {
+		return err
+	}
+	return r.filterArgs(spec.Args, options, &expansion)
+}
+
+// filterEnv resolves variables in declaration order before evaluating container arguments.
+func (r *ResolvedConfig) filterEnv(env []gpuv1.EnvVar, options []protectedOption, expansion *optionExpansion) error {
+	for _, variable := range env {
 		if err := expansion.charge(len(variable.Name) + 1); err != nil {
 			return err
 		}
@@ -150,10 +159,14 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 		r.Env = append(r.Env, variable)
 		expansion.env[variable.Name] = expanded
 	}
+	return nil
+}
 
+// filterArgs consumes released option values before applying the managed setting rules.
+func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, expansion *optionExpansion) error {
 	possibleValue := false
-	for i := 0; i < len(spec.Args); i++ {
-		raw := spec.Args[i]
+	for i := 0; i < len(args); i++ {
+		raw := args[i]
 		token, err := expansion.expand(raw)
 		if err != nil {
 			return err
@@ -170,12 +183,12 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 				possibleValue = false
 				continue
 			}
-			for _, tail := range spec.Args[i+1:] {
+			for _, tail := range args[i+1:] {
 				if _, err := expansion.expand(tail); err != nil {
 					return err
 				}
 			}
-			r.Args = append(r.Args, spec.Args[i+1:]...)
+			r.Args = append(r.Args, args[i+1:]...)
 			break
 		}
 		possibleValue = false
@@ -194,41 +207,44 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 		}
 
 		index := slices.IndexFunc(options, func(option protectedOption) bool { return slices.Contains(option.flags, flag) })
-		if index < 0 {
-			if rawFlag != flag {
-				if token.known {
-					raw = literalOption(token.value)
-				} else if rawHasValue {
-					raw = literalOption(flag) + "=" + rawValue
-				}
-			}
-			r.Args = append(r.Args, raw)
-			if !hasValue && i+1 < len(spec.Args) {
-				switch {
-				case unprotectedOptionTakesValue(flag):
-					i++
-					if _, err := expansion.expand(spec.Args[i]); err != nil {
-						return err
-					}
-					r.Args = append(r.Args, spec.Args[i])
-				case !unprotectedBoolOption(flag):
-					possibleValue = true
-				}
-			}
-			continue
+		managed := index >= 0
+		var option protectedOption
+		takesValue := unprotectedOptionTakesValue(flag)
+		if managed {
+			option = options[index]
+			takesValue = !option.boolean
 		}
 
-		option := options[index]
 		input := expandedValue{value: value, known: token.known}
-		separate := !hasValue && !option.boolean && i+1 < len(spec.Args)
-		switch {
-		case separate:
+		separate := !hasValue && takesValue && i+1 < len(args)
+		if separate {
 			i++
-			input, err = expansion.expand(spec.Args[i])
+			input, err = expansion.expand(args[i])
 			if err != nil {
 				return err
 			}
-		case !hasValue && option.boolean:
+		}
+
+		// Keep ordinary options in their original form while pinning any expanded option name.
+		rawArgument := raw
+		if rawFlag != flag {
+			switch {
+			case token.known:
+				rawArgument = literalOption(token.value)
+			case rawHasValue:
+				rawArgument = literalOption(flag) + "=" + rawValue
+			}
+		}
+		if !managed {
+			r.Args = append(r.Args, rawArgument)
+			if separate {
+				r.Args = append(r.Args, args[i])
+			}
+			possibleValue = !hasValue && !takesValue && !unprotectedBoolOption(flag)
+			continue
+		}
+
+		if !hasValue && option.boolean {
 			input.value = "true"
 		}
 		if !r.keepOption(option, flag, input) {
@@ -236,15 +252,12 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 		}
 
 		r.effectiveArgs = append(r.effectiveArgs, flag+"="+input.value)
-		if token.known && token.value != raw || separate && input.known && input.value != spec.Args[i] {
+		if token.known && token.value != raw || separate && input.known && input.value != args[i] {
 			r.Args = append(r.Args, literalOption(flag+"="+input.value))
 		} else {
-			if !token.known && rawFlag != flag && rawHasValue {
-				raw = literalOption(flag) + "=" + rawValue
-			}
-			r.Args = append(r.Args, raw)
+			r.Args = append(r.Args, rawArgument)
 			if separate {
-				r.Args = append(r.Args, spec.Args[i])
+				r.Args = append(r.Args, args[i])
 			}
 		}
 	}
@@ -408,8 +421,7 @@ func usesConfigMapData(value string) bool {
 	return value != "" && value != "none"
 }
 
-// effectiveStringOption reads an exporter setting from the environment and then applies matching
-// flags.
+// effectiveStringOption applies the flag values normalized by filterArgs after the environment.
 func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, flags ...string) (string, bool) {
 	value, explicit := "", false
 	for _, variable := range env {
@@ -418,28 +430,12 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 		}
 	}
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			break
-		}
-		for _, flag := range flags {
-			if arg == flag {
-				value, explicit = "", true
-				if i+1 < len(args) && args[i+1] != "--" {
-					i++
-					value = args[i]
-				}
-				break
-			}
-			if strings.HasPrefix(arg, flag+"=") {
-				_, value, _ = strings.Cut(arg, "=")
-				explicit = true
-				break
-			}
+	for _, arg := range args {
+		name, flagValue, hasValue := strings.Cut(arg, "=")
+		if hasValue && slices.Contains(flags, name) {
+			value, explicit = flagValue, true
 		}
 	}
-
 	return value, explicit
 }
 
@@ -486,10 +482,17 @@ func serviceAddress(address string, metricsPort int32) bool {
 	if err != nil || portNumber < 1 || portNumber > 65535 || portNumber != int(metricsPort) {
 		return false
 	}
-	return wildcardHost(host)
+	return wildcardHost(address, host)
 }
 
 // wildcardHost reports whether an address listens on all network interfaces.
-func wildcardHost(host string) bool {
+func wildcardHost(address, host string) bool {
+	if strings.HasPrefix(address, "[") {
+		// The exporter's health listener accepts brackets only around IPv6 addresses.
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() {
+			return false
+		}
+	}
 	return host == "" || net.ParseIP(host).IsUnspecified()
 }
