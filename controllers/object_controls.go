@@ -1057,6 +1057,12 @@ func TransformDCGMExporterService(obj *corev1.Service, config *gpuv1.ClusterPoli
 	if metricsServicePortCount != 1 {
 		return fmt.Errorf("expected one dcgm-exporter Service port named gpu-metrics, got %d", metricsServicePortCount)
 	}
+	if len(config.DCGMExporter.Annotations) > 0 {
+		if obj.Annotations == nil {
+			obj.Annotations = make(map[string]string)
+		}
+		maps.Copy(obj.Annotations, config.DCGMExporter.Annotations)
+	}
 
 	serviceConfig := config.DCGMExporter.ServiceSpec
 	if serviceConfig != nil {
@@ -1860,10 +1866,13 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
-func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork bool) ([]byte, dcgmexporter.ConfigOptions, error) {
-	options, err := clusterPolicyDCGMExporterConfigOptions(config, hostNetwork)
+func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, error) {
+	options, err := clusterPolicyDCGMExporterConfigOptions(config, hostNetwork, dedicatedHealth)
 	if err != nil {
 		return nil, dcgmexporter.ConfigOptions{}, err
+	}
+	if !dedicatedHealth {
+		return nil, options, nil
 	}
 	data, err := dcgmexporter.RenderConfig(options)
 	if err != nil {
@@ -1872,25 +1881,27 @@ func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, host
 	return data, options, nil
 }
 
-func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hostNetwork bool) (dcgmexporter.ConfigOptions, error) {
-	if err := dcgmexporter.ValidateUserOverrides(config.DCGMExporter.Args, config.DCGMExporter.Env); err != nil {
-		return dcgmexporter.ConfigOptions{}, err
-	}
-
+func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) (dcgmexporter.ConfigOptions, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
 		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
 	options := dcgmexporter.ConfigOptionsFromSpec(&config.DCGMExporter, hostEngine, hostNetwork, false)
+	if !dedicatedHealth {
+		return options, dcgmexporter.ValidateLegacyConfig(&config.DCGMExporter)
+	}
+	if err := dcgmexporter.ValidateUserOverrides(config.DCGMExporter.Args, config.DCGMExporter.Env); err != nil {
+		return options, err
+	}
 	if err := dcgmexporter.ValidateWebConfigOverride(config.DCGMExporter.Args, config.DCGMExporter.Env, options.WebConfigFilePath); err != nil {
 		return dcgmexporter.ConfigOptions{}, err
 	}
 	return options, nil
 }
 
-func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) ([]byte, dcgmexporter.ConfigOptions, *dcgmexporter.NativeConfigReference, *dcgmexporter.WebConfigReference, error) {
-	options, err := clusterPolicyDCGMExporterConfigOptions(config, config.DCGMExporter.IsHostNetworkEnabled())
-	if err != nil {
+func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n ClusterPolicyController, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, *dcgmexporter.NativeConfigReference, *dcgmexporter.WebConfigReference, error) {
+	options, err := clusterPolicyDCGMExporterConfigOptions(config, config.DCGMExporter.IsHostNetworkEnabled(), dedicatedHealth)
+	if err != nil || !dedicatedHealth {
 		return nil, options, nil, nil, err
 	}
 	webConfig, err := dcgmexporter.ResolveWebConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.WebConfig)
@@ -1926,7 +1937,12 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 
 // TransformDCGMExporter transforms dcgm exporter daemonset with required config as per ClusterPolicy
 func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
-	exporterConfig, exporterOptions, nativeConfig, webConfig, err := resolveClusterPolicyDCGMExporterConfig(config, n)
+	image, err := gpuv1.ImagePath(&config.DCGMExporter)
+	if err != nil {
+		return err
+	}
+	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(image)
+	exporterConfig, exporterOptions, nativeConfig, webConfig, err := resolveClusterPolicyDCGMExporterConfig(config, n, dedicatedHealth)
 	if err != nil {
 		return err
 	}
@@ -1937,11 +1953,6 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		return err
 	}
 
-	// update image
-	image, err := gpuv1.ImagePath(&config.DCGMExporter)
-	if err != nil {
-		return err
-	}
 	obj.Spec.Template.Spec.Containers[0].Image = image
 
 	// update image pull policy
@@ -1978,8 +1989,13 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 			obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirst
 		}
 	}
-	if err := dcgmexporter.ApplyDeploymentDefaults(&obj.Spec.Template.Spec.Containers[0], exporterOptions.HostNetwork); err != nil {
-		return err
+	container := &obj.Spec.Template.Spec.Containers[0]
+	if dedicatedHealth {
+		if err := dcgmexporter.ApplyDeploymentDefaults(container, exporterOptions.HostNetwork); err != nil {
+			return err
+		}
+	} else {
+		dcgmexporter.ApplyLegacyDeploymentDefaults(container)
 	}
 
 	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
@@ -2039,44 +2055,46 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 	}
 
-	configVolume := corev1.Volume{
-		Name: dcgmexporter.ConfigVolumeName,
-	}
-	if nativeConfig != nil {
-		configVolume.ConfigMap = &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: nativeConfig.Name},
-			Items:                []corev1.KeyToPath{{Key: nativeConfig.Key, Path: dcgmexporter.ConfigFileName}},
+	if dedicatedHealth {
+		configVolume := corev1.Volume{
+			Name: dcgmexporter.ConfigVolumeName,
 		}
-	} else {
-		configVolume.DownwardAPI = &corev1.DownwardAPIVolumeSource{
-			Items: []corev1.DownwardAPIVolumeFile{{
-				Path: dcgmexporter.ConfigFileName,
-				FieldRef: &corev1.ObjectFieldSelector{
-					FieldPath: "metadata.annotations['" + dcgmexporter.ConfigAnnotation + "']",
-				},
-			}},
+		if nativeConfig != nil {
+			configVolume.ConfigMap = &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: nativeConfig.Name},
+				Items:                []corev1.KeyToPath{{Key: nativeConfig.Key, Path: dcgmexporter.ConfigFileName}},
+			}
+		} else {
+			configVolume.DownwardAPI = &corev1.DownwardAPIVolumeSource{
+				Items: []corev1.DownwardAPIVolumeFile{{
+					Path: dcgmexporter.ConfigFileName,
+					FieldRef: &corev1.ObjectFieldSelector{
+						FieldPath: "metadata.annotations['" + dcgmexporter.ConfigAnnotation + "']",
+					},
+				}},
+			}
 		}
-	}
-	upsertPodVolume(&obj.Spec.Template.Spec, configVolume)
-	upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
-		Name:      dcgmexporter.ConfigVolumeName,
-		ReadOnly:  true,
-		MountPath: dcgmexporter.ConfigFileDirectory,
-	})
-	if webConfig != nil {
-		webConfigVolume := corev1.Volume{
-			Name: dcgmexporter.WebConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName:  webConfig.Name,
-				DefaultMode: ptr.To[int32](0440),
-			}},
-		}
-		upsertPodVolume(&obj.Spec.Template.Spec, webConfigVolume)
+		upsertPodVolume(&obj.Spec.Template.Spec, configVolume)
 		upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
-			Name:      dcgmexporter.WebConfigVolumeName,
+			Name:      dcgmexporter.ConfigVolumeName,
 			ReadOnly:  true,
-			MountPath: dcgmexporter.WebConfigDirectory,
+			MountPath: dcgmexporter.ConfigFileDirectory,
 		})
+		if webConfig != nil {
+			webConfigVolume := corev1.Volume{
+				Name: dcgmexporter.WebConfigVolumeName,
+				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+					SecretName:  webConfig.Name,
+					DefaultMode: ptr.To[int32](0440),
+				}},
+			}
+			upsertPodVolume(&obj.Spec.Template.Spec, webConfigVolume)
+			upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
+				Name:      dcgmexporter.WebConfigVolumeName,
+				ReadOnly:  true,
+				MountPath: dcgmexporter.WebConfigDirectory,
+			})
+		}
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -2091,10 +2109,17 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	for _, env := range config.DCGMExporter.Env {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, env.Value)
+	env := config.DCGMExporter.Env
+	if !dedicatedHealth {
+		env = dcgmexporter.LegacyEnv(exporterOptions, env)
 	}
-	setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), dcgmexporter.ConfigFileEnvName, dcgmexporter.ConfigFilePath)
+	for _, variable := range env {
+		setContainerEnv(container, variable.Name, variable.Value)
+	}
+	if !dedicatedHealth {
+		return nil
+	}
+	setContainerEnv(container, dcgmexporter.ConfigFileEnvName, dcgmexporter.ConfigFilePath)
 
 	if obj.Spec.Template.Annotations == nil {
 		obj.Spec.Template.Annotations = make(map[string]string)
@@ -2689,7 +2714,7 @@ func TransformValidatorComponent(config *gpuv1.ClusterPolicySpec, podSpec *corev
 			}
 		case "vfio-pci":
 			// set/append environment variables for vfio-pci-validation container
-			setContainerEnv(&(podSpec.InitContainers[i]), "DEFAULT_GPU_WORKLOAD_CONFIG", defaultGPUWorkloadConfig)
+			setContainerEnv(&(podSpec.InitContainers[i]), "DEFAULT_GPU_WORKLOAD_CONFIG", getDefaultWorkloadConfig(&config.SandboxWorkloads))
 			if len(config.Validator.VFIOPCI.Env) > 0 {
 				for _, env := range config.Validator.VFIOPCI.Env {
 					setContainerEnv(&(podSpec.InitContainers[i]), env.Name, env.Value)
@@ -2697,7 +2722,7 @@ func TransformValidatorComponent(config *gpuv1.ClusterPolicySpec, podSpec *corev
 			}
 		case "vgpu-manager":
 			// set/append environment variables for vgpu-manager-validation container
-			setContainerEnv(&(podSpec.InitContainers[i]), "DEFAULT_GPU_WORKLOAD_CONFIG", defaultGPUWorkloadConfig)
+			setContainerEnv(&(podSpec.InitContainers[i]), "DEFAULT_GPU_WORKLOAD_CONFIG", getDefaultWorkloadConfig(&config.SandboxWorkloads))
 			if len(config.Validator.VGPUManager.Env) > 0 {
 				for _, env := range config.Validator.VGPUManager.Env {
 					setContainerEnv(&(podSpec.InitContainers[i]), env.Name, env.Value)
@@ -2705,7 +2730,7 @@ func TransformValidatorComponent(config *gpuv1.ClusterPolicySpec, podSpec *corev
 			}
 		case "vgpu-devices":
 			// set/append environment variables for vgpu-devices-validation container
-			setContainerEnv(&(podSpec.InitContainers[i]), "DEFAULT_GPU_WORKLOAD_CONFIG", defaultGPUWorkloadConfig)
+			setContainerEnv(&(podSpec.InitContainers[i]), "DEFAULT_GPU_WORKLOAD_CONFIG", getDefaultWorkloadConfig(&config.SandboxWorkloads))
 			if len(config.Validator.VGPUDevices.Env) > 0 {
 				for _, env := range config.Validator.VGPUDevices.Env {
 					setContainerEnv(&(podSpec.InitContainers[i]), env.Name, env.Value)

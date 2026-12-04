@@ -387,3 +387,11 @@ func nativeConfigUsesLoopbackHostEngine(config map[string]any) bool {
 	hostEngine, _ := dcgm["hostengine"].(string)
 	return isLoopbackHostEngine(hostEngine)
 }
+
+// ValidateLegacyConfig rejects selectors that use the Operator-managed version 2 config.
+func ValidateLegacyConfig(spec *gpuv1.DCGMExporterSpec) error {
+	if spec.NativeConfig != nil || spec.WebConfig != nil {
+		return fmt.Errorf("dcgmExporter.nativeConfig and dcgmExporter.webConfig require an exporter image tagged 4.10.0 or later")
+	}
+	return nil
+}

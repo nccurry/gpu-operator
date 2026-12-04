@@ -50,7 +50,9 @@ OLM installations continue to deploy one operator replica and do not include the
 
 ## DCGM Exporter 4.10 compatibility
 
-The GPU Operator's DCGM Exporter 4.10.0 integration uses the exporter's v2 configuration file. At minimum, a custom exporter image must read v2 YAML from `DCGM_EXPORTER_CONFIG_FILE`, expose metrics on port `9400`, and provide a dedicated HTTP health listener on port `9401` with `/healthz` for startup and liveness probes and `/readyz` for readiness. When `dcgmExporter.hostNetwork` is enabled, the Operator probes health on `127.0.0.1:9401`, so the custom image must serve health on loopback or all interfaces. This integration does not provide a legacy configuration mode; to roll back, restore the prior GPU Operator version and its matching exporter configuration instead of pinning an older exporter image under the new integration.
+GPU Operator selects the probes from the exporter image tag. Tags for exporter 4.10.0 and later use a version 2 config with a dedicated HTTP listener on port 9401. Startup and liveness use `/healthz`, and readiness uses `/readyz`. With host networking, the Operator probes `127.0.0.1:9401`. Earlier releases and images with unrecognized tags keep the `/health` probes on the metrics port, 9400.
+
+To use an older image, set `dcgmExporter.version` to its published tag. The Operator updates the image and probes together. NVIDIA paired tags such as `4.7.0-4.9.0-distroless` use the second version for probe selection. Keep a recognizable exporter tag on mirrors of 4.10 and later images, including when pinning by tag and digest. If you enable a separate DCGM host engine, pin the DCGM version that matches the exporter release.
 
 The Operator cannot determine whether a Kubernetes-expanded `--remote-hostengine-info=$(VAR)` argument resolves to a loopback hostengine. Set `dcgmExporter.hostNetwork` explicitly when the expanded value points to loopback.
 
@@ -58,7 +60,7 @@ Custom metrics ConfigMaps continue to use the `dcgm-metrics.csv` key. The file i
 
 ### Native configuration and secure scraping
 
-Use `dcgmExporter.nativeConfig` to select a complete v2 configuration from an immutable ConfigMap in the GPU Operator namespace. Use a new ConfigMap name for each revision; changing the reference rolls the exporter Pods.
+On images tagged 4.10.0 or later, use `dcgmExporter.nativeConfig` to select a complete v2 configuration from an immutable ConfigMap in the GPU Operator namespace. Use a new ConfigMap name for each revision; changing the reference rolls the exporter Pods.
 
 ```yaml
 apiVersion: v1
@@ -146,3 +148,7 @@ Contributions must adhere to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Support and Getting Help
 Please start [a discussion on the GitHub project](https://github.com/NVIDIA/gpu-operator/discussions) for any questions. You can also join our [community Slack](https://inviter.co/dsx-ai-factory). Your feedback is appreciated.
+
+- **Slack channel:** `#gpu-operator` in the DSX AI Factory workspace
+- **Mailing list:** [gpu-operator@dsxaifactory.com](https://groups.google.com/a/dsxaifactory.com/g/gpu-operator) for announcements and meeting invites
+- **Community meeting:** monthly, public and recorded. Time, notes and recordings: [DSX AI Factory communities](https://github.com/dsx-ai-factory/community/blob/main/communities/README.md#nvidia-gpu-operator)
