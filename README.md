@@ -58,6 +58,8 @@ The Operator cannot determine whether a Kubernetes-expanded `--remote-hostengine
 
 Custom metrics ConfigMaps continue to use the `dcgm-metrics.csv` key. The file is now mounted at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`; update any custom collector setting that refers to the former `/etc/dcgm-exporter/dcgm-metrics.csv` path.
 
+The default PCIe throughput metric names change to `DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND` and `DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND`. Their values remain rates in bytes per second. Update dashboards and alerts that use the previous `DCGM_FI_PROF_PCIE_TX_BYTES` or `DCGM_FI_PROF_PCIE_RX_BYTES` names.
+
 ### Native configuration and secure scraping
 
 Both `dcgmExporter.nativeConfig` and `dcgmExporter.webConfig` require a version tag for exporter 4.10.0 or later. Use `dcgmExporter.nativeConfig` to select a complete v2 configuration from an immutable ConfigMap in the GPU Operator namespace. Use a new ConfigMap name for each revision; changing the reference updates the exporter Pod template. If the DaemonSet uses `OnDelete`, replace the exporter Pods to apply the new template.
@@ -133,8 +135,6 @@ spec:
 ```
 
 The web-config Secret is mounted into the exporter Pod. The Operator validates its selected key but does not grant the exporter API access to Secrets. Prometheus reads ServiceMonitor CA and BasicAuth references; the Operator does not mount or read those scrape credentials. Either ServiceMonitor option selects HTTPS for the scraper. Configure TLS separately in the exporter web policy. If `tlsConfig` is omitted, Prometheus keeps normal certificate verification enabled.
-
-The default PCIe throughput metric names change to `DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND` and `DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND`. Their values remain rates in bytes per second. Update dashboards and alerts that use the previous `DCGM_FI_PROF_PCIE_TX_BYTES` or `DCGM_FI_PROF_PCIE_RX_BYTES` names.
 
 
 ## Product Documentation
