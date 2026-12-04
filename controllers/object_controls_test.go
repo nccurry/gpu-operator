@@ -2700,7 +2700,7 @@ func TestService(t *testing.T) {
 	service := corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testService},
 		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
-			Name: "gpu-metrics", Port: 9400, TargetPort: intstr.FromInt32(9400),
+			Name: "gpu-metrics", Port: 9400, TargetPort: intstr.FromString(dcgmexporter.MetricsPortName),
 		}}},
 	}
 
