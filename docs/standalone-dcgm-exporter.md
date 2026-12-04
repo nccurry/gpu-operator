@@ -86,9 +86,10 @@ The Operator-managed hostengine Services use port `dcgm` on TCP 5555 and set
 These examples use the default `cluster.local` DNS suffix. Replace it if your
 cluster uses a different suffix.
 
-Before connecting to the Operator's hostengine, check that its DCGM version is
-the version supported with exporter 4.10.0. Set the endpoint in the independent
-chart's values:
+Exporter 4.10.0 pairs with DCGM 4.8.0. If the Operator was installed with Helm,
+set `dcgm.version: 4.8.0-ubuntu24.04` in the Operator values before connecting.
+For OLM or direct CR management, select the DCGM 4.8.0 image for your platform
+in the active CR. Then set the endpoint in the independent chart's values:
 
 ```yaml
 config:
@@ -104,8 +105,7 @@ uses its own DNS name or address and port in `config.sources.dcgm.hostengine`;
 the operator Service policy does not apply to external endpoints.
 
 The chart serves metrics on port `9400` and health checks on port `9401`. With
-`hostNetwork: true`, the health listener binds to `127.0.0.1`. Both ports must
-be available on every eligible node.
+`hostNetwork: true`, the health listener binds to `127.0.0.1`. With host networking, both ports must be available on every eligible node.
 
 ## Switch ownership safely
 
@@ -170,7 +170,7 @@ helm pull gpu-helm-charts/dcgm-exporter \
 
 helm lint ./charts/dcgm-exporter
 
-# Embedded hostengine, using chart defaults.
+# Render with your saved values.
 helm template dcgm-exporter ./charts/dcgm-exporter \
   --namespace gpu-monitoring \
   --values dcgm-exporter-values.yaml
