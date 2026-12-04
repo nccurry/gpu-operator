@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
@@ -87,24 +86,16 @@ func NewStateDCGMExporter(
 	}}, nil
 }
 
+// Sync applies the exporter before removing a ServiceMonitor that is no longer enabled.
 func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
-	cr, ok := customResource.(*nvidiav1alpha1.GPUCluster)
-	if !ok || !s.isEnabled(cr) {
-		return s.configurableState.Sync(ctx, customResource, infoCatalog)
-	}
-
-	objs, err := s.getManifestObjects(ctx, cr, infoCatalog)
+	syncState, err := s.configurableState.Sync(ctx, customResource, infoCatalog)
 	if err != nil {
-		return SyncStateNotReady, fmt.Errorf("failed to create k8s objects from manifests: %w", err)
-	}
-	if len(objs) == 0 {
-		return s.handleStateObjectsDeletion(ctx)
+		return syncState, err
 	}
 
-	// Apply a valid exporter configuration before removing its previous monitor.
-	syncState, err := s.syncObjects(ctx, cr, objs)
-	if err != nil || serviceMonitorEnabled(cr.Spec.DCGMExporter) {
-		return syncState, err
+	cr := customResource.(*nvidiav1alpha1.GPUCluster)
+	if !s.isEnabled(cr) || cr.Spec.DCGMExporter.ServiceMonitor.IsEnabled() {
+		return syncState, nil
 	}
 	if err := s.deleteOwnedServiceMonitor(ctx, cr); err != nil {
 		return SyncStateNotReady, fmt.Errorf("failed to remove disabled dcgm-exporter ServiceMonitor: %w", err)
@@ -112,6 +103,7 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 	return syncState, nil
 }
 
+// deleteOwnedServiceMonitor preserves monitors supplied by another owner.
 func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
 	monitor := &unstructured.Unstructured{}
 	monitor.SetGroupVersionKind(serviceMonitorGVK)
@@ -152,7 +144,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	renderServiceMonitor := serviceMonitorEnabled(spec)
+	renderServiceMonitor := spec.ServiceMonitor.IsEnabled()
 	if renderServiceMonitor && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
@@ -173,7 +165,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
-	warnings.Log(log.FromContext(ctx), cr, spec, resolved)
+	warnings.Log(log.FromContext(ctx), cr, resolved.Warnings)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -216,10 +208,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	return renderData, nil
 }
 
-func serviceMonitorEnabled(spec *nvidiav1.DCGMExporterSpec) bool {
-	return spec.ServiceMonitor != nil && ptr.Deref(spec.ServiceMonitor.Enabled, false)
-}
-
+// serviceMonitorCRDServed checks whether the cluster exposes the Prometheus Operator API.
 func serviceMonitorCRDServed(k8sClient client.Client) bool {
 	_, err := k8sClient.RESTMapper().RESTMapping(
 		serviceMonitorGVK.GroupKind(), serviceMonitorGVK.Version)

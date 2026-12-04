@@ -115,6 +115,7 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 		Name: ConfigVolumeName, MountPath: ConfigFileDirectory, ReadOnly: true,
 	}
 	resolved.Env = append(resolved.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+	resolved.Warnings = append(resolved.Warnings, deprecatedSettings(spec, options)...)
 	return resolved, nil
 }
 
@@ -128,10 +129,9 @@ func effectiveConfigMapData(args []string, env []gpuv1.EnvVar) bool {
 func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	defaults := r.ContainerDefaults
 	ports := container.Ports
-	if r.ConfigVolume == nil {
-		ports = slices.DeleteFunc(ports, func(port corev1.ContainerPort) bool {
-			return port.Name == HealthPortName
-		})
+	isHealthPort := func(port corev1.ContainerPort) bool { return port.Name == HealthPortName }
+	if !slices.ContainsFunc(defaults.Ports, isHealthPort) {
+		ports = slices.DeleteFunc(ports, isHealthPort)
 	}
 
 	container.Ports = mergeContainerPorts(ports, defaults.Ports)

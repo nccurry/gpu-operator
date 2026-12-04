@@ -180,14 +180,15 @@ metrics:
 	assert.NotContains(t, metrics, "fields")
 	assert.Equal(t, "30s", metrics["every"])
 	assert.ElementsMatch(t, []ConfigWarning{
-		{configField + ".server.listen_health", "127.0.0.1:9401"},
-		{configField + ".server.web_config_file", nil},
-		{configField + ".server.systemd_socket", false},
-		{configField + ".outputs.prometheus.listen", ":9400"},
-		{configField + ".metrics[0].fields", CustomMetricsFilePath},
-		{configField + ".sources.kubernetes.pod_resources_socket", PodResourcesSocket},
-		{configField + ".sources.hpc_jobs.mapping_dir", "/my/jobs"},
-		{configField + ".sources.dcgm.hostengine", "local-dcgm:5555"},
+		{Field: configField + ".server.listen_health", ManagedValue: "127.0.0.1:9401"},
+		{Field: configField + ".server.web_config_file", ManagedValue: nil},
+		{Field: configField + ".server.systemd_socket", ManagedValue: false},
+		{Field: configField + ".outputs.prometheus.listen", ManagedValue: ":9400"},
+		{Field: configField + ".metrics[0].fields", ManagedValue: CustomMetricsFilePath},
+		{Field: configField + ".sources.kubernetes.pod_resources_socket", ManagedValue: PodResourcesSocket},
+		{Field: configField + ".sources.hpc_jobs.mapping_dir", ManagedValue: "/my/jobs"},
+		{Field: configField + ".sources.dcgm.hostengine", ManagedValue: "local-dcgm:5555"},
+		{Field: configField + ".name", Replacement: "dcgmExporter.config.metrics"},
 	}, resolved.Warnings)
 }
 
@@ -242,7 +243,7 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, spec.Args[len(spec.Args)-3:], resolved.Args)
 	assert.Equal(t, append(append([]gpuv1.EnvVar{}, spec.Env[2:]...), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath}), resolved.Env)
-	assert.Len(t, resolved.Warnings, 7)
+	assert.Len(t, resolved.Warnings, 8)
 
 	spec.Args = []string{"-f", DefaultMetricsFilePath}
 	spec.Env = []gpuv1.EnvVar{{Name: configMapDataEnvName, Value: "operator:old-counters"}}
@@ -278,13 +279,13 @@ func TestExporterWarningLog(t *testing.T) {
 	var entries []string
 	log := funcr.New(func(_, args string) { entries = append(entries, args) }, funcr.Options{})
 	var warnings WarningLog
-	warnings.Log(log, owner, spec, resolved)
-	warnings.Log(log, owner, spec, resolved)
+	warnings.Log(log, owner, resolved.Warnings)
+	warnings.Log(log, owner, resolved.Warnings)
 	require.Len(t, entries, 4)
 	for _, field := range []string{"config.server.listen_health", "config.name", "enablePodUID", "podLabelAllowlistRegex"} {
 		assert.Contains(t, strings.Join(entries, "\n"), "dcgmExporter."+field)
 	}
 	owner.Generation++
-	warnings.Log(log, owner, spec, resolved)
+	warnings.Log(log, owner, resolved.Warnings)
 	assert.Len(t, entries, 8)
 }

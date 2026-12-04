@@ -27,10 +27,11 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-// ConfigWarning identifies an explicit setting and its managed value.
+// ConfigWarning reports a protected or deprecated exporter setting.
 type ConfigWarning struct {
 	Field        string
 	ManagedValue any
+	Replacement  string
 }
 
 // mergeConfig merges maps by key and replaces other values, including lists.

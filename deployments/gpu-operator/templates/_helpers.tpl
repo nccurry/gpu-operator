@@ -119,6 +119,13 @@ Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
 {{- $_ := set $spec "config" . -}}
 {{- end -}}
 {{- end -}}
+{{- with .webConfig -}}
+{{- if or .name .key -}}
+{{- $name := required "dcgmExporter.webConfig.name is required when webConfig is set" .name -}}
+{{- $key := required "dcgmExporter.webConfig.key is required when webConfig is set" .key -}}
+{{- $_ := set $spec "webConfig" (dict "name" (toString $name) "key" (toString $key)) -}}
+{{- end -}}
+{{- end -}}
 {{- with $spec -}}
 {{- toYaml . -}}
 {{- end -}}
