@@ -105,7 +105,8 @@ uses its own DNS name or address and port in `config.sources.dcgm.hostengine`;
 the operator Service policy does not apply to external endpoints.
 
 The chart serves metrics on port `9400` and health checks on port `9401`. With
-`hostNetwork: true`, the health listener binds to `127.0.0.1`. With host networking, both ports must be available on every eligible node.
+`hostNetwork: true`, the health listener binds to `127.0.0.1` and both ports
+must be available on every eligible node.
 
 ## Switch ownership safely
 
