@@ -2456,7 +2456,7 @@ func findVolumeMount(t *testing.T, mounts []corev1.VolumeMount, name string) cor
 func TestTransformDCGMExporterLegacyPinRejectsConfigOverlay(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
-		Config: referencedExporterConfig("", ""),
+		Config: referencedExporterConfig("exporter-config", "exporter.yaml"),
 	}}
 
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})

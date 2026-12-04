@@ -95,8 +95,12 @@ outputs:
 	require.NotNil(t, referenced.ConfigVolume.DownwardAPI)
 
 	config := parseConfig(t, direct.ConfigYAML)
+	require.Len(t, config["metrics"], 1)
 	metric := firstMetric(t, config)
 	assert.Equal(t, "team", metric["name"])
+	assert.Equal(t, []any{map[string]any{
+		"name": "DCGM_FI_DEV_GPU_TEMP", "prometheus_type": "gauge", "help": "GPU temperature",
+	}}, metric["fields"])
 	assert.Equal(t, "10s", metric["every"])
 	assert.NotContains(t, metric, "file")
 	assert.Equal(t, map[string]any{"kubernetes": false, "dra": false, "hpc_jobs": false, "container": false}, metric["enrichment"])
@@ -223,6 +227,10 @@ func TestExporterConfigChecksEffectiveFacilities(t *testing.T) {
 		want   string
 	}{
 		"Pod metadata without permission": {config: "sources: {kubernetes: {pod_uid: true}}", want: ".rbac.readPods=true"},
+		"null Kubernetes enrichment still needs Pod access": {
+			config: "metrics: [{name: default, file: " + DefaultMetricsFilePath + ", enrichment: {kubernetes: null}}]\nsources: {kubernetes: {pod_uid: true}}",
+			want:   ".rbac.readPods=true",
+		},
 		"flag disables Pod metadata":      {config: "sources: {kubernetes: {pod_uid: true}}", args: []string{"--kubernetes-enable-pod-uid=false"}},
 		"DRA flag without DRA":            {args: []string{"--kubernetes-enable-dra"}, want: "require the GPUCluster DRA exporter"},
 		"DRA flag false beats env":        {args: []string{"--kubernetes-enable-dra=false"}, env: []gpuv1.EnvVar{{Name: enableDRAEnvName, Value: "true"}}},
@@ -250,6 +258,25 @@ func TestExporterConfigChecksEffectiveFacilities(t *testing.T) {
 	}
 }
 
+// TestExporterLegacyLabelsWithUID checks that enabling labels via env or flags keeps the legacy allowlist.
+func TestExporterLegacyLabelsWithUID(t *testing.T) {
+	for name, spec := range map[string]*gpuv1.DCGMExporterSpec{
+		"flag":        {Args: []string{"--kubernetes-enable-pod-labels"}},
+		"environment": {Env: []gpuv1.EnvVar{{Name: podLabelsEnvName, Value: "true"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec.EnablePodUID = new(true)
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+			require.NoError(t, err)
+
+			kubernetes := nestedMap(nestedMap(parseConfig(t, resolved.ConfigYAML), "sources"), "kubernetes")
+			assert.Equal(t, true, kubernetes["pod_uid"])
+			assert.Equal(t, []any{".*"}, nestedMap(kubernetes, "pod_labels")["allow"])
+			assert.True(t, resolved.ReadPods)
+		})
+	}
+}
+
 // TestExporterConfigOptionGuards checks bypasses while retaining compatible CLI and env.
 func TestExporterConfigOptionGuards(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
@@ -270,6 +297,12 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 	assert.Equal(t, []string{"--address=:9400", "--collect-interval=2000", "--remote-hostengine-info=remote.example:5555"}, resolved.Args)
 	assert.Equal(t, append(append([]gpuv1.EnvVar{}, spec.Env[2:]...), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath}), resolved.Env)
 	assert.Len(t, resolved.Warnings, 7)
+	assert.Contains(t, resolved.Warnings, ConfigWarning{
+		Field: ConfigFileEnvName, ManagedValue: ConfigFilePath, Replacement: configField,
+	})
+	assert.Contains(t, resolved.Warnings, ConfigWarning{
+		Field: "--config-file", ManagedValue: ConfigFilePath, Replacement: configField,
+	})
 
 	spec.Args = []string{"-f", DefaultMetricsFilePath}
 	spec.Env = []gpuv1.EnvVar{{Name: configMapDataEnvName, Value: "operator:old-counters"}}
@@ -440,6 +473,21 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 		resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"--hpc-job-mapping-dir=/jobs"}, resolved.Args)
+	})
+
+	t.Run("preserve a kubelet service address on the Pod network", func(t *testing.T) {
+		spec := &gpuv1.DCGMExporterSpec{
+			Args: []string{"-r", "$(DCGM_SERVICE_HOST):5555"},
+			Env:  []gpuv1.EnvVar{{Name: remoteHostEngineEnvName, Value: "$(DCGM_SERVICE_HOST):5555"}},
+		}
+		for _, image := range []string{"dcgm-exporter:4.9.0", currentExporterImage} {
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", image, spec, "", false)
+			require.NoError(t, err)
+			assert.Equal(t, spec.Args, resolved.Args, image)
+			assert.Contains(t, resolved.Env, spec.Env[0], image)
+			assert.False(t, resolved.Options.HostNetwork, image)
+			assert.Empty(t, resolved.Warnings, image)
+		}
 	})
 
 	t.Run("explicit host networking permits dynamic remote address", func(t *testing.T) {

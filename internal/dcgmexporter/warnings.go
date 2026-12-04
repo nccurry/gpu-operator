@@ -53,9 +53,13 @@ func (w *WarningLog) Log(log logr.Logger, owner metav1.Object, warnings []Config
 			continue
 		}
 
-		if warning.Replacement != "" {
+		switch {
+		case warning.Replacement != "" && warning.ManagedValue != nil:
+			log.Info("Warning: ignoring an incompatible DCGM Exporter setting", "field", warning.Field,
+				"managedValue", warning.ManagedValue, "replacement", warning.Replacement)
+		case warning.Replacement != "":
 			log.Info("Warning: DCGM Exporter setting is deprecated", "field", warning.Field, "replacement", warning.Replacement)
-		} else {
+		default:
 			log.Info("Warning: ignoring an incompatible DCGM Exporter setting", "field", warning.Field, "managedValue", warning.ManagedValue)
 		}
 		w.fields[warning.Field] = struct{}{}

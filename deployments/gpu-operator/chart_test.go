@@ -238,16 +238,20 @@ func TestLegacyExporterCSVRejectsInvalidName(t *testing.T) {
 	}
 }
 
-// TestExporterWebConfigRejectsPartialSelector checks that users supply both Secret selector fields.
-func TestExporterWebConfigRejectsPartialSelector(t *testing.T) {
+// TestExporterWebConfigRejectsInvalidSelector requires a name, a key, and a non-optional Secret.
+func TestExporterWebConfigRejectsInvalidSelector(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
 	for kind, gpuClusterEnabled := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
 		t.Run(kind, func(t *testing.T) {
-			for selector, missing := range map[string]string{"name: web-v1": "key", "key: web-config.yaml": "name"} {
-				t.Run(missing, func(t *testing.T) {
+			for selector, want := range map[string]string{
+				"name: web-v1":         "dcgmExporter.webConfig.key is required",
+				"key: web-config.yaml": "dcgmExporter.webConfig.name is required",
+				"name: web-v1, key: web-config.yaml, optional: true": "dcgmExporter.webConfig cannot be optional",
+			} {
+				t.Run(selector, func(t *testing.T) {
 					values := fmt.Sprintf(`
 clusterPolicy: {deployCR: %t}
 gpuCluster: {deployCR: %t}
@@ -259,7 +263,7 @@ dcgmExporter: {webConfig: {%s}}
 					cmd.Stdin = strings.NewReader(values)
 					output, err := cmd.CombinedOutput()
 					require.Error(t, err)
-					require.Contains(t, string(output), "dcgmExporter.webConfig."+missing+" is required")
+					require.Contains(t, string(output), want)
 				})
 			}
 		})

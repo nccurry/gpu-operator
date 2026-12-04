@@ -179,6 +179,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	daemonsets := cr.Spec.Daemonsets
+	metricsVolume, metricsMount := resolved.MetricsConfigVolume()
 	renderData := &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
@@ -193,8 +194,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  resolved.Options.HostNetwork,
-		MetricsConfigName:            resolved.Options.MetricsConfigName,
-		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
+		MetricsConfigVolume:          metricsVolume,
+		MetricsConfigMount:           metricsMount,
 		ContainerDefaults:            &resolved.ContainerDefaults,
 		ServiceMonitorEnabled:        renderServiceMonitor,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),

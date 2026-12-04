@@ -19,6 +19,7 @@ package dcgmexporter
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,14 +48,14 @@ type ResolvedConfig struct {
 
 // ResolveExporterConfig selects matching probes and resolves one config for the chosen image.
 func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace, image string, spec *gpuv1.DCGMExporterSpec, hostEngine string, dra bool) (ResolvedConfig, error) {
-	overlay, selector, csvName, err := splitConfig(spec)
+	input, err := splitConfig(spec)
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
 
 	options := ConfigOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
-	if csvName != nil {
-		options.MetricsConfigName = *csvName
+	if input.csvName != nil {
+		options.MetricsConfigName = *input.csvName
 	}
 	if options.MetricsConfigName != "" {
 		options.MetricsFilePath = CustomMetricsFilePath
@@ -62,7 +63,7 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	readPods := dra || spec.RBAC != nil && spec.RBAC.ReadPods
 
 	if !usesDedicatedHealth(image) {
-		if len(overlay) != 0 || selector != nil || spec.WebConfig != nil {
+		if len(input.overlay) != 0 || input.ref != nil || spec.WebConfig != nil {
 			return ResolvedConfig{}, fmt.Errorf("dcgmExporter.config v2 options and dcgmExporter.webConfig require an exporter image tagged 4.10.0 or later")
 		}
 		resolved, err := resolveLegacyConfig(options, spec)
@@ -84,8 +85,8 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
-	if selector != nil {
-		overlay, err = readConfigOverlay(ctx, reader, namespace, selector)
+	if input.ref != nil {
+		input.overlay, err = readConfigOverlay(ctx, reader, namespace, input.ref)
 		if err != nil {
 			return ResolvedConfig{}, err
 		}
@@ -121,7 +122,7 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
-	metric, err := resolved.applyOverlay(config, overlay, metricsPort)
+	metric, err := resolved.applyOverlay(config, input.overlay, metricsPort)
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
@@ -140,7 +141,7 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	if !slices.ContainsFunc(resolved.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == ConfigFileEnvName }) {
 		resolved.Env = append(resolved.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
 	}
-	resolved.Warnings = append(resolved.Warnings, deprecatedSettings(spec, csvName != nil)...)
+	resolved.Warnings = append(resolved.Warnings, deprecatedSettings(spec, input.csvName != nil)...)
 	return resolved, nil
 }
 
@@ -169,6 +170,24 @@ func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	container.StartupProbe = defaults.StartupProbe
 	container.LivenessProbe = defaults.LivenessProbe
 	container.ReadinessProbe = defaults.ReadinessProbe
+}
+
+// MetricsConfigVolume mounts the selected CSV by directory so edits reach the running Pod.
+func (r ResolvedConfig) MetricsConfigVolume() (*corev1.Volume, *corev1.VolumeMount) {
+	if r.Options.MetricsConfigName == "" {
+		return nil, nil
+	}
+
+	const volumeName = "metrics-config"
+	volume := &corev1.Volume{
+		Name: volumeName,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: r.Options.MetricsConfigName},
+			Items:                []corev1.KeyToPath{{Key: metricsConfigKey, Path: metricsConfigKey}},
+		}},
+	}
+	mount := &corev1.VolumeMount{Name: volumeName, MountPath: path.Dir(CustomMetricsFilePath), ReadOnly: true}
+	return volume, mount
 }
 
 // generatedConfigVolume projects the Pod annotation into the exporter's config file.
