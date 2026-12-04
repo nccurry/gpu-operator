@@ -125,8 +125,6 @@ const (
 	GPUDirectRDMAEnabledEnvName = "GPU_DIRECT_RDMA_ENABLED"
 	// UseHostMOFEDEnvName indicates if MOFED driver is pre-installed on the host
 	UseHostMOFEDEnvName = "USE_HOST_MOFED"
-	// MetricsConfigFileName indicates custom dcgm metrics file name
-	MetricsConfigFileName = "dcgm-metrics.csv"
 	// NvidiaAnnotationHashKey indicates annotation name for last applied hash by gpu-operator
 	NvidiaAnnotationHashKey = "nvidia.com/last-applied-hash"
 	// NvidiaDisableRequireEnvName is the env name to disable default cuda constraints
@@ -1965,27 +1963,9 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
-	// Mount a user-supplied metrics list at its directory-based path so ConfigMap
-	// updates propagate without requiring generated config changes.
-	if resolved.Options.MetricsConfigName != "" {
-		metricsConfigVolMount := corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: filepath.Dir(dcgmexporter.CustomMetricsFilePath)}
-		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, metricsConfigVolMount)
-
-		metricsConfigVolumeSource := corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: resolved.Options.MetricsConfigName,
-				},
-				Items: []corev1.KeyToPath{
-					{
-						Key:  MetricsConfigFileName,
-						Path: MetricsConfigFileName,
-					},
-				},
-			},
-		}
-		metricsConfigVol := corev1.Volume{Name: "metrics-config", VolumeSource: metricsConfigVolumeSource}
-		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
+	if volume, mount := resolved.MetricsConfigVolume(); volume != nil {
+		upsertPodVolume(&obj.Spec.Template.Spec, *volume)
+		upsertContainerVolumeMount(container, *mount)
 	}
 
 	if resolved.ConfigVolume != nil {

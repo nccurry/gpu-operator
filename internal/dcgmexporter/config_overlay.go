@@ -200,7 +200,8 @@ func (r *ResolvedConfig) applyOverlay(base, overlay map[string]any, metricsPort 
 		return nil, err
 	}
 	for key, value := range nestedMap(defaultMetrics, "enrichment") {
-		if _, exists := enrichment[key]; !exists {
+		// The exporter treats null as unset. Use the same default for preflight.
+		if enrichment[key] == nil {
 			enrichment[key] = value
 		}
 	}

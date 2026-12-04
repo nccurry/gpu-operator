@@ -121,6 +121,9 @@ Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
 {{- end -}}
 {{- end -}}
 {{- with .webConfig -}}
+{{- if .optional -}}
+{{- fail "dcgmExporter.webConfig cannot be optional" -}}
+{{- end -}}
 {{- if or .name .key -}}
 {{- $name := required "dcgmExporter.webConfig.name is required when webConfig is set" .name -}}
 {{- $key := required "dcgmExporter.webConfig.key is required when webConfig is set" .key -}}

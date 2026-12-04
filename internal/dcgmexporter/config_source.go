@@ -44,25 +44,35 @@ const (
 	maxConfigWork    = 1 << 20
 )
 
-// splitConfig separates Operator selectors from exporter options.
-func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, *string, error) {
+// configInput holds the validated sources used to resolve exporter settings.
+type configInput struct {
+	overlay map[string]any
+	ref     *corev1.ConfigMapKeySelector
+	csvName *string
+}
+
+// splitConfig separates Operator selectors from exporter options before reading resources.
+func splitConfig(spec *gpuv1.DCGMExporterSpec) (configInput, error) {
 	if spec.Config == nil {
-		return nil, nil, nil, nil
+		return configInput{}, nil
 	}
 
 	if err := checkConfigInput(spec.Config.Raw); err != nil {
-		return nil, nil, nil, fmt.Errorf("%s %w", configField, err)
+		return configInput{}, fmt.Errorf("%s %w", configField, err)
 	}
 
 	overlay, err := decodeConfigObject(spec.Config.Raw)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("%s must be a YAML mapping", configField)
+		return configInput{}, fmt.Errorf("%s must be a YAML mapping", configField)
 	}
 
-	csvName, exists := overlay["name"]
-	name, ok := csvName.(string)
-	if exists && (!ok || name != "" && len(validation.IsDNS1123Subdomain(name)) != 0) {
-		return nil, nil, nil, fmt.Errorf("%s.name must be a valid ConfigMap name", configField)
+	input := configInput{overlay: overlay}
+	if csvName, exists := overlay["name"]; exists {
+		name, ok := csvName.(string)
+		if !ok || name != "" && len(validation.IsDNS1123Subdomain(name)) != 0 {
+			return configInput{}, fmt.Errorf("%s.name must be a valid ConfigMap name", configField)
+		}
+		input.csvName = &name
 	}
 
 	selector, hasSelector := overlay["configMap"]
@@ -73,36 +83,39 @@ func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, *string, er
 
 	if hasSelector {
 		if len(overlay) != 0 {
-			return nil, nil, nil, fmt.Errorf("%s must use either direct exporter options or configMap", configField)
+			return configInput{}, fmt.Errorf("%s must use either direct exporter options or configMap", configField)
 		}
-		if selector == nil {
-			return nil, nil, nil, fmt.Errorf("%s.configMap must contain a name and key", configField)
+		input.ref, err = parseConfigMapSelector(selector)
+		if err != nil {
+			return configInput{}, err
 		}
 	}
-
-	if exists {
-		return overlay, selector, &name, nil
-	}
-	return overlay, selector, nil, nil
+	return input, nil
 }
 
-// readConfigOverlay reads a pinned revision from the Operator namespace.
-func readConfigOverlay(ctx context.Context, reader client.Reader, namespace string, selector any) (map[string]any, error) {
-	ref, ok := selector.(map[string]any)
+// parseConfigMapSelector validates the immutable ConfigMap name and key before reconciliation reads it.
+func parseConfigMapSelector(selector any) (*corev1.ConfigMapKeySelector, error) {
+	fields, ok := selector.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("%s.configMap must contain a name and key", configField)
 	}
-	name, _ := ref["name"].(string)
-	key, _ := ref["key"].(string)
+	name, _ := fields["name"].(string)
+	key, _ := fields["key"].(string)
 	if name == "" || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		return nil, fmt.Errorf("%s.configMap.name must be a valid ConfigMap name", configField)
 	}
 	if len(validation.IsConfigMapKey(key)) != 0 {
 		return nil, fmt.Errorf("%s.configMap.key must be a valid ConfigMap key", configField)
 	}
-	if len(ref) != 2 {
+	if len(fields) != 2 {
 		return nil, fmt.Errorf("%s.configMap accepts only name and key", configField)
 	}
+	return &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}, nil
+}
+
+// readConfigOverlay reads a pinned revision from the Operator namespace.
+func readConfigOverlay(ctx context.Context, reader client.Reader, namespace string, ref *corev1.ConfigMapKeySelector) (map[string]any, error) {
+	name, key := ref.Name, ref.Key
 
 	configMap := &corev1.ConfigMap{}
 	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, configMap); err != nil {

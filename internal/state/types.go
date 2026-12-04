@@ -111,8 +111,8 @@ type dcgmExporterRenderData struct {
 	HPCJobMappingDir             string
 	HostPID                      bool
 	HostNetwork                  bool
-	MetricsConfigName            string
-	MetricsConfigMountDirectory  string
+	MetricsConfigVolume          *corev1.Volume
+	MetricsConfigMount           *corev1.VolumeMount
 	ContainerDefaults            *corev1.Container
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string
