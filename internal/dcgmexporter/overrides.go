@@ -17,6 +17,7 @@
 package dcgmexporter
 
 import (
+	"errors"
 	"net"
 	"slices"
 	"strconv"
@@ -57,7 +58,7 @@ type protectedOption struct {
 }
 
 // protectOptions drops explicit options that can override deployment wiring after YAML loads.
-func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec, metricsPort int32) {
+func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec, metricsPort int32) error {
 	collectorPath := r.Options.MetricsFilePath
 	hpcMount := r.Options.HPCJobMappingDir
 	options := []protectedOption{
@@ -86,12 +87,15 @@ func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec, metricsPor
 		{containerLabelsEnvName, containerLabelsFlags, true, "false", nil},
 	}
 
-	r.filterOptions(spec, append(options, r.sharedOptions()...))
+	if err := r.filterOptions(spec, append(options, r.sharedOptions()...)); err != nil {
+		return err
+	}
 	if _, explicit := effectiveStringOption(r.effectiveArgs, nil, "", collectorsFlags...); explicit {
 		// The exporter otherwise treats the ConfigMap variable as a second metric source.
 		r.Env = slices.DeleteFunc(r.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == configMapDataEnvName })
 		r.effectiveEnv = slices.DeleteFunc(r.effectiveEnv, func(variable gpuv1.EnvVar) bool { return variable.Name == configMapDataEnvName })
 	}
+	return nil
 }
 
 // listenerOption keeps the Service on the same metrics port for both exporter versions.
@@ -116,10 +120,20 @@ func (r *ResolvedConfig) sharedOptions() []protectedOption {
 }
 
 // filterOptions evaluates known settings with the same literal expansions used at runtime.
-func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []protectedOption) {
-	env := make(map[string]expandedValue, len(spec.Env))
+func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []protectedOption) error {
+	expansion := optionExpansion{env: make(map[string]expandedValue)}
 	for _, variable := range spec.Env {
-		expanded := expandOption(variable.Value, env)
+		if err := expansion.charge(len(variable.Name) + 1); err != nil {
+			return err
+		}
+		expanded, err := expansion.expand(variable.Value)
+		if err != nil {
+			return err
+		}
+		if len(expanded.value) > maxOptionBytes-len(variable.Name)-1 {
+			return errOptionSize
+		}
+
 		index := slices.IndexFunc(options, func(option protectedOption) bool { return option.envName == variable.Name })
 		if index >= 0 {
 			option := options[index]
@@ -134,24 +148,49 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 		}
 
 		r.Env = append(r.Env, variable)
-		env[variable.Name] = expanded
+		expansion.env[variable.Name] = expanded
 	}
 
+	possibleValue := false
 	for i := 0; i < len(spec.Args); i++ {
 		raw := spec.Args[i]
-		token := expandOption(raw, env)
+		token, err := expansion.expand(raw)
+		if err != nil {
+			return err
+		}
+
 		if token.known && (token.value == "--" || token.value == "-" || !strings.HasPrefix(token.value, "-")) {
+			if possibleValue && token.value == "--" {
+				return errors.New("dcgmExporter.args must use '=' to specify an unrecognized option immediately before '--'")
+			}
+
 			r.Args = append(r.Args, literalOption(token.value))
+			if possibleValue {
+				// A future option may take this token as its value. Keep checking any later options.
+				possibleValue = false
+				continue
+			}
+			for _, tail := range spec.Args[i+1:] {
+				if _, err := expansion.expand(tail); err != nil {
+					return err
+				}
+			}
 			r.Args = append(r.Args, spec.Args[i+1:]...)
 			break
 		}
+		possibleValue = false
 
 		rawFlag, rawValue, rawHasValue := strings.Cut(raw, "=")
 		flag, value, hasValue := strings.Cut(token.value, "=")
-		flagKnown := expandOption(rawFlag, env).known
-		if !token.known && !flagKnown {
-			r.Warnings = append(r.Warnings, ConfigWarning{Field: "dcgmExporter.args", ManagedValue: "literal option name"})
-			continue
+		if !token.known {
+			name, err := expansion.expand(rawFlag)
+			if err != nil {
+				return err
+			}
+			if !name.known {
+				r.Warnings = append(r.Warnings, ConfigWarning{Field: "dcgmExporter.args", ManagedValue: "literal option name"})
+				continue
+			}
 		}
 
 		index := slices.IndexFunc(options, func(option protectedOption) bool { return slices.Contains(option.flags, flag) })
@@ -164,10 +203,17 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 				}
 			}
 			r.Args = append(r.Args, raw)
-			// Keep the next token as data when a released flag consumes a value.
-			if !hasValue && i+1 < len(spec.Args) && unprotectedOptionTakesValue(flag) {
-				i++
-				r.Args = append(r.Args, spec.Args[i])
+			if !hasValue && i+1 < len(spec.Args) {
+				switch {
+				case unprotectedOptionTakesValue(flag):
+					i++
+					if _, err := expansion.expand(spec.Args[i]); err != nil {
+						return err
+					}
+					r.Args = append(r.Args, spec.Args[i])
+				case !unprotectedBoolOption(flag):
+					possibleValue = true
+				}
 			}
 			continue
 		}
@@ -178,7 +224,10 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 		switch {
 		case separate:
 			i++
-			input = expandOption(spec.Args[i], env)
+			input, err = expansion.expand(spec.Args[i])
+			if err != nil {
+				return err
+			}
 		case !hasValue && option.boolean:
 			input.value = "true"
 		}
@@ -199,6 +248,7 @@ func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []p
 			}
 		}
 	}
+	return nil
 }
 
 // keepOption keeps unchecked expansions away from settings used to wire the workload.
@@ -218,12 +268,13 @@ func (r *ResolvedConfig) keepOption(option protectedOption, field string, value 
 	return false
 }
 
-// unprotectedOptionTakesValue keeps dynamic values of released flags out of the option-name scan.
+// unprotectedOptionTakesValue covers value-taking root flags released in exporter 4.9 and 4.10.
 func unprotectedOptionTakesValue(flag string) bool {
 	switch strings.TrimLeft(flag, "-") {
 	case "c", "collect-interval", "clock-events-count-window-size", "container-runtime-socket",
 		"cpu-devices", "p", "dcgm-log-level", "devices", "d", "dump-directory", "dump-retention",
-		"gpu-bind-unbind-poll-interval", "kubernetes-gpu-id-type", "kubernetes-pod-label-allowlist-regex",
+		"dump-max-files", "dump-min-interval", "dump-max-file-bytes", "dump-max-total-bytes",
+		"gpu-bind-unbind-poll-interval", "mig-change-poll-interval", "kubernetes-gpu-id-type", "kubernetes-pod-label-allowlist-regex",
 		"log-format", "max-concurrent-scrapes", "nvidia-resource-names", "switch-devices", "s",
 		"watch-max-keep-age", "watch-max-keep-samples", "web-read-timeout", "web-write-timeout",
 		"xid-count-window-size", "x", "hpc-job-mapping-max-file-bytes", "hpc-job-mapping-max-job-id-bytes",
@@ -235,50 +286,111 @@ func unprotectedOptionTakesValue(flag string) bool {
 	}
 }
 
+// unprotectedBoolOption distinguishes released switches from future flags of unknown arity.
+func unprotectedBoolOption(flag string) bool {
+	switch strings.TrimLeft(flag, "-") {
+	case "help", "h", "version", "v", "enable-exporter-metrics", "kubernetes", "k",
+		"use-old-namespace", "o", "no-hostname", "n", "fake-gpus", "replace-blanks-in-model-name", "rbmn",
+		"debug", "enable-dcgm-log", "container-labels", "kubernetes-virtual-gpus", "dump-enabled",
+		"dump-compression", "kubernetes-enable-dra", "disable-startup-validate", "enable-gpu-bind-unbind-watch",
+		"enable-mig-change-watch", "enable-pprof", "web-systemd-socket":
+		return strings.HasPrefix(flag, "-")
+	default:
+		return false
+	}
+}
+
+const (
+	// Linux limits each argument or environment entry to 128 KiB on 4 KiB page systems.
+	maxOptionBytes = 128*1024 - 1
+	// Charge both scanned and copied bytes, with room for a typical 2 MiB process limit.
+	maxOptionWork = 4 * 1024 * 1024
+)
+
+var (
+	errOptionSize = errors.New("dcgmExporter.args and env contain a value larger than the 128 KiB option limit")
+	errOptionWork = errors.New("dcgmExporter.args and env exceed the cumulative option expansion limit")
+)
+
+type optionExpansion struct {
+	env  map[string]expandedValue
+	work int
+}
+
 type expandedValue struct {
 	value string
 	known bool
 }
 
-// expandOption evaluates Kubernetes' $(NAME) and $$ syntax for explicitly declared literals.
-func expandOption(input string, env map[string]expandedValue) expandedValue {
+// expand evaluates Kubernetes' $(NAME) and $$ syntax for explicitly declared literals.
+func (e *optionExpansion) expand(input string) (expandedValue, error) {
+	if len(input) > maxOptionBytes {
+		return expandedValue{}, errOptionSize
+	}
+	if err := e.charge(len(input) + 1); err != nil {
+		return expandedValue{}, err
+	}
 	if !strings.Contains(input, "$") {
-		return expandedValue{value: input, known: true}
+		return expandedValue{value: input, known: true}, nil
 	}
 
 	var result strings.Builder
-	known := true
+	write := func(part string) error {
+		if len(part) > maxOptionBytes-result.Len() {
+			return errOptionSize
+		}
+		if err := e.charge(len(part)); err != nil {
+			return err
+		}
+		result.WriteString(part)
+		return nil
+	}
+
+	known, mayContainReference := true, true
 	for len(input) > 0 {
 		before, rest, hasDollar := strings.Cut(input, "$")
-		result.WriteString(before)
+		if err := write(before); err != nil {
+			return expandedValue{}, err
+		}
 		if !hasDollar {
 			break
 		}
 
-		if strings.HasPrefix(rest, "$") {
-			result.WriteByte('$')
-			input = rest[1:]
-			continue
-		}
-		if strings.HasPrefix(rest, "(") {
-			if name, tail, closed := strings.Cut(rest[1:], ")"); closed {
-				value, exists := env[name]
-				if exists && value.known {
-					result.WriteString(value.value)
+		part := "$"
+		switch {
+		case strings.HasPrefix(rest, "$"):
+			rest = rest[1:]
+		case mayContainReference && strings.HasPrefix(rest, "("):
+			name, tail, closed := strings.Cut(rest[1:], ")")
+			if closed {
+				if value, exists := e.env[name]; exists && value.known {
+					part = value.value
 				} else {
 					known = false
-					result.WriteString("$(" + name + ")")
+					part = input[len(before) : len(before)+len(name)+3]
 				}
-				input = tail
-				continue
+				rest = tail
+			} else {
+				// There is no closing parenthesis anywhere in the remaining input.
+				mayContainReference = false
 			}
 		}
-
-		result.WriteByte('$')
+		if err := write(part); err != nil {
+			return expandedValue{}, err
+		}
 		input = rest
 	}
 
-	return expandedValue{value: result.String(), known: known}
+	return expandedValue{value: result.String(), known: known}, nil
+}
+
+// charge bounds the total work before scanning or copying another segment.
+func (e *optionExpansion) charge(size int) error {
+	if size > maxOptionWork-e.work {
+		return errOptionWork
+	}
+	e.work += size
+	return nil
 }
 
 // literalOption escapes a checked value so the kubelet does not expand it a second time.
