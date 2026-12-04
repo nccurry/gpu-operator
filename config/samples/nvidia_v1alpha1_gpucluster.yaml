@@ -108,5 +108,6 @@ spec:
     # Exporter rollout settings. Use OnDelete to replace exporter Pods manually.
     updateStrategy: "RollingUpdate"
     rollingUpdate:
-      # With RollingUpdate, use a quoted positive count or a percentage from 1% to 100%.
+      # Maximum exporter Pods that may be unavailable during a rolling update.
+      # Quote a count such as "1" or a percentage such as "25%".
       maxUnavailable: "1"

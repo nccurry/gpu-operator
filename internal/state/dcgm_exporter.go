@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -234,7 +235,7 @@ func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.Dae
 	maxUnavailable := daemonsets.RollingUpdate.MaxUnavailable
 	number, percent := strings.CutSuffix(maxUnavailable, "%")
 	count, err := strconv.ParseInt(number, 10, 32)
-	if err != nil || count <= 0 || (percent && count > 100) {
+	if err != nil || count <= 0 || (percent && (count > 100 || len(validation.IsValidPercent(maxUnavailable)) != 0)) {
 		return appsv1.DaemonSetUpdateStrategy{}, errors.New("maxUnavailable must be a positive count or a percentage from 1% to 100%")
 	}
 

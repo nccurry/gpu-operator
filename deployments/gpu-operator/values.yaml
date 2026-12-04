@@ -52,8 +52,8 @@ daemonsets:
   updateStrategy: "RollingUpdate"
   # configuration for controlling rolling update of GPU Operands
   rollingUpdate:
-    # maximum number of nodes to simultaneously apply pod updates on.
-    # can be specified either as number or percentage of nodes. Default 1.
+    # Maximum number or percentage of DaemonSet Pods that may be unavailable
+    # during a rolling update. The default is 1.
     maxUnavailable: "1"
   # Optional: pod-level security context applied to ALL operand DaemonSets.
   # Example (SELinux):
