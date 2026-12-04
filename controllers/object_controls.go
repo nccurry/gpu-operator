@@ -477,7 +477,11 @@ func isRBACEnabled(name string, config *gpuv1.ClusterPolicySpec) bool {
 }
 
 func validateNativeDCGMExporterBeforeRBACMutation(n ClusterPolicyController) error {
-	_, _, _, _, err := resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n)
+	image, err := gpuv1.ImagePath(&n.singleton.Spec.DCGMExporter)
+	if err != nil {
+		return err
+	}
+	_, _, _, _, err = resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n, dcgmexporter.UsesDedicatedHealth(image))
 	return err
 }
 
