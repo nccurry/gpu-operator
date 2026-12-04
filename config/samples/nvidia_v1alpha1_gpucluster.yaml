@@ -96,8 +96,11 @@ spec:
     rootFS: "/"
     driverInstallDir: "/run/nvidia/driver"
     kubeletRootDir: "/var/lib/kubelet"
-  # Common configuration for all daemonsets deployed by the GPUCluster controller
+  # Shared DaemonSet settings
   daemonsets:
+    # Sets the GPUCluster exporter Pod security context. Container security settings still apply.
+    # podSecurityContext:
+    #   fsGroup: 1000
     labels: {}
     annotations: {}
     priorityClassName: system-node-critical

@@ -178,6 +178,70 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.Equal(t, "admin-gpus", ctr.Resources.Claims[0].Name)
 }
 
+// TestDCGMExporterPodSecurityContext checks that GPUCluster applies configured Pod security
+// settings to the exporter and leaves the context absent when no settings are supplied.
+func TestDCGMExporterPodSecurityContext(t *testing.T) {
+	testCases := map[string]*corev1.PodSecurityContext{
+		"unset": nil,
+		"configured": {
+			FSGroup:            new(int64(2000)),
+			SupplementalGroups: []int64{3000},
+		},
+	}
+
+	for name, securityContext := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{})
+			cr.Spec.Daemonsets.PodSecurityContext = securityContext.DeepCopy()
+
+			objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			podSpec := findDaemonSet(t, objects).Spec.Template.Spec
+			assert.Equal(t, securityContext, podSpec.SecurityContext)
+		})
+	}
+}
+
+// TestDCGMExporterClearsPodSecurityContext checks removal from a persisted exporter Pod template.
+func TestDCGMExporterClearsPodSecurityContext(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := newDCGMExporterSyncClient(t, false)
+	state, err := NewStateDCGMExporter(k8sClient, "test-operator", k8sClient.Scheme(), dcgmExporterManifestDir)
+	require.NoError(t, err)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s",
+		Image:      "dcgm-exporter",
+		Version:    "4.10.0",
+	})
+	cr.UID = "exporter-pod-security"
+	daemonSetKey := client.ObjectKey{Name: "nvidia-dcgm-exporter-dra", Namespace: "test-operator"}
+
+	configured := &corev1.PodSecurityContext{
+		FSGroup:            new(int64(2000)),
+		SupplementalGroups: []int64{3000},
+	}
+	cr.Spec.Daemonsets.PodSecurityContext = configured.DeepCopy()
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	before := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, before))
+	assert.Equal(t, configured, before.Spec.Template.Spec.SecurityContext)
+	containerContext := before.Spec.Template.Spec.Containers[0].SecurityContext
+	require.NotNil(t, containerContext)
+	require.NotNil(t, containerContext.Privileged)
+	assert.True(t, *containerContext.Privileged)
+
+	cr.Spec.Daemonsets.PodSecurityContext = nil
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	after := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, after))
+	assert.Nil(t, after.Spec.Template.Spec.SecurityContext)
+	assert.Equal(t, containerContext, after.Spec.Template.Spec.Containers[0].SecurityContext)
+}
+
 func TestDCGMExporterDisabled(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Enabled: new(false)})
