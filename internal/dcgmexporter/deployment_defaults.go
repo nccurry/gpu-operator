@@ -100,10 +100,12 @@ func ApplyDeploymentDefaults(container *corev1.Container, hostNetwork bool) erro
 	if container == nil {
 		return fmt.Errorf("apply dcgm-exporter deployment defaults: container is nil")
 	}
+
 	defaults, err := DefaultDeploymentDefaults()
 	if err != nil {
 		return err
 	}
+
 	if defaults.StartupProbe == nil || defaults.LivenessProbe == nil || defaults.ReadinessProbe == nil {
 		return fmt.Errorf("pinned chart does not provide all exporter HTTP probes")
 	}
@@ -120,6 +122,8 @@ func ApplyDeploymentDefaults(container *corev1.Container, hostNetwork bool) erro
 	return nil
 }
 
+// mergeContainerPorts replaces ports with matching names and keeps any other ports already on the
+// Pod.
 func mergeContainerPorts(existing, chartPorts []corev1.ContainerPort) []corev1.ContainerPort {
 	chartNames := make(map[string]struct{}, len(chartPorts))
 	for _, port := range chartPorts {
@@ -135,11 +139,14 @@ func mergeContainerPorts(existing, chartPorts []corev1.ContainerPort) []corev1.C
 	return ports
 }
 
+// probeForNetwork points the kubelet at the health port on the Pod or at loopback when the Pod
+// uses host networking.
 func probeForNetwork(probe *corev1.Probe, hostNetwork bool) *corev1.Probe {
 	probe.HTTPGet.Host = ""
 	if hostNetwork {
 		probe.HTTPGet.Host = "127.0.0.1"
 	}
+
 	probe.HTTPGet.Port = intstr.FromString(HealthPortName)
 	return probe
 }

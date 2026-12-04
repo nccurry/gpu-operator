@@ -26,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
+// TestDefaultDeploymentDefaults checks that the packaged chart has separate metrics and health
+// ports and the right probe paths.
 func TestDefaultDeploymentDefaults(t *testing.T) {
 	defaults, err := DefaultDeploymentDefaults()
 	require.NoError(t, err)
@@ -33,6 +35,7 @@ func TestDefaultDeploymentDefaults(t *testing.T) {
 
 	metricsPort, err := defaults.Port(MetricsPortName)
 	require.NoError(t, err)
+
 	healthPort, err := defaults.Port(HealthPortName)
 	require.NoError(t, err)
 	assert.Positive(t, metricsPort)
@@ -53,6 +56,8 @@ func TestDefaultDeploymentDefaults(t *testing.T) {
 	}
 }
 
+// TestApplyDeploymentDefaults checks how the packaged probes and ports are applied to a
+// container.
 func TestApplyDeploymentDefaults(t *testing.T) {
 	defaults, err := DefaultDeploymentDefaults()
 	require.NoError(t, err)
@@ -88,6 +93,8 @@ func TestApplyDeploymentDefaults(t *testing.T) {
 	assert.Empty(t, container.StartupProbe.HTTPGet.Host)
 }
 
+// TestApplyDeploymentDefaultsRejectsNilContainer checks that reconciliation gets an error when
+// there is no container to update.
 func TestApplyDeploymentDefaultsRejectsNilContainer(t *testing.T) {
 	require.Error(t, ApplyDeploymentDefaults(nil, false))
 }

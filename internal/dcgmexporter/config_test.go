@@ -371,6 +371,8 @@ func TestServiceAddressRequiresLiteralWildcardAndPort(t *testing.T) {
 	assert.True(t, serviceAddress(fmt.Sprintf(":%d", metricsPort), metricsPort))
 }
 
+// TestServiceAddressUsesConfiguredPort checks that validation uses the metrics port from the
+// chart.
 func TestServiceAddressUsesConfiguredPort(t *testing.T) {
 	const configuredPort = 12345
 
@@ -381,6 +383,7 @@ func TestServiceAddressUsesConfiguredPort(t *testing.T) {
 	assert.False(t, serviceAddress("$(EXPORTER_PORT)", configuredPort))
 }
 
+// defaultPortAddress builds a test address using the same named port as the exporter chart.
 func defaultPortAddress(t *testing.T, host, name string) string {
 	t.Helper()
 	defaults, err := DefaultDeploymentDefaults()

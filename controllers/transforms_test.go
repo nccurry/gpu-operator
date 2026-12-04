@@ -2283,6 +2283,8 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterServiceAssetUsesNamedMetricsTarget checks that the scrape Service follows the
+// named container port.
 func TestDCGMExporterServiceAssetUsesNamedMetricsTarget(t *testing.T) {
 	data, err := os.ReadFile("../assets/state-dcgm-exporter/0400_service.yaml")
 	require.NoError(t, err)
