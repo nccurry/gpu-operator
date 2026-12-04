@@ -38,9 +38,9 @@ var (
 	dedicatedHealthVersion = semver.MustParse("4.10.0")
 )
 
-// UsesDedicatedHealth reports whether the image tag selects the exporter health listener.
+// usesDedicatedHealth reports whether the image tag selects the exporter health listener.
 // Untagged digests and opaque tags retain the existing metrics listener probes.
-func UsesDedicatedHealth(image string) bool {
+func usesDedicatedHealth(image string) bool {
 	reference, err := ref.New(image)
 	if err != nil {
 		return false
@@ -121,4 +121,11 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 	container.LivenessProbe = probe()
 	container.LivenessProbe.PeriodSeconds = 5
 	container.ReadinessProbe = probe()
+}
+
+// resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
+func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
+	resolved := ResolvedConfig{Options: options, Env: LegacyEnv(options, overrides)}
+	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
+	return resolved
 }
