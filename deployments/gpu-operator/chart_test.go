@@ -403,7 +403,9 @@ func TestGPUClusterRollingUpdateLimitRendersAsString(t *testing.T) {
 		t.Skip("helm binary not found in PATH")
 	}
 	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--api-versions", "resource.k8s.io/v1/DeviceClass",
-		"--set", "clusterPolicy.deployCR=false,gpuCluster.deployCR=true,driver.nvidiaDriverCRD.enabled=true,daemonsets.rollingUpdate.maxUnavailable=2",
+		"--set", "clusterPolicy.deployCR=false,gpuCluster.deployCR=true",
+		"--set", "driver.nvidiaDriverCRD.enabled=true",
+		"--set", "daemonsets.rollingUpdate.maxUnavailable=2",
 		"--show-only", "templates/gpucluster.yaml")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)

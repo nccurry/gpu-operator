@@ -104,7 +104,7 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	return env
 }
 
-// ApplyLegacyDeploymentDefaults checks the legacy metrics listener with its original probe timings.
+// ApplyLegacyDeploymentDefaults sets the port and probes for older exporters.
 func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 	probe := func() *corev1.Probe {
 		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{

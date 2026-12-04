@@ -45,13 +45,6 @@ type NativeConfigFeatures struct {
 	KubernetesAPI bool
 }
 
-// NativeConfigReference contains the validated immutable ConfigMap revision and its Pod volume source.
-type NativeConfigReference struct {
-	Name     string
-	Key      string
-	Features NativeConfigFeatures
-}
-
 // WebConfigReference contains the validated Secret selected for exporter web TLS and auth.
 type WebConfigReference struct {
 	Name string
@@ -110,7 +103,7 @@ func ValidateWebConfigSelector(selector *corev1.SecretKeySelector) error {
 }
 
 // ResolveNativeConfig reads and validates the immutable ConfigMap revision in the Operator namespace.
-func ResolveNativeConfig(ctx context.Context, reader client.Reader, namespace string, selector *corev1.ConfigMapKeySelector, options NativeConfigOptions) (*NativeConfigReference, error) {
+func ResolveNativeConfig(ctx context.Context, reader client.Reader, namespace string, selector *corev1.ConfigMapKeySelector, options NativeConfigOptions) (*NativeConfigFeatures, error) {
 	if selector == nil {
 		return nil, nil
 	}
@@ -141,7 +134,7 @@ func ResolveNativeConfig(ctx context.Context, reader client.Reader, namespace st
 	if err != nil {
 		return nil, err
 	}
-	return &NativeConfigReference{Name: selector.Name, Key: selector.Key, Features: features}, nil
+	return &features, nil
 }
 
 // ResolveWebConfig verifies the selected key exists without returning or logging Secret contents.
@@ -202,7 +195,7 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 	}
 	outputs := nestedMap(config, "outputs")
 	if !hasServicePrometheusOutput(outputs, metricsPort) {
-		return features, fmt.Errorf("dcgmExporter.nativeConfig must define a Prometheus output that uses a wildcard address on port %d", metricsPort)
+		return features, fmt.Errorf("dcgmExporter.nativeConfig must define exactly one output, a Prometheus output that uses a wildcard address on port %d", metricsPort)
 	}
 
 	server := nestedMap(config, "server")
