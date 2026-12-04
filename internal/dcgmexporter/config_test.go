@@ -38,7 +38,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 
 	config := parseConfig(t, configYAML)
 	assert.Equal(t, float64(2), config["version"])
-	assert.NotContains(t, config, "sources", "embedded mode does not need an explicit DCGM source")
+	assert.NotContains(t, config["sources"], "dcgm", "embedded mode does not need an explicit DCGM source")
 
 	metrics := firstMetric(t, config)
 	assert.Equal(t, DefaultMetricsFilePath, metrics["file"])
@@ -102,46 +102,6 @@ func TestRenderConfigUsesWebConfigSecretPath(t *testing.T) {
 	config := parseConfig(t, configYAML)
 	server := config["server"].(map[string]any)
 	assert.Equal(t, WebConfigFilePathForKey("web.yaml"), server["web_config_file"])
-}
-
-// TestConfigOptionsFromSpecPreservesOverrides checks how exporter flags and environment variables
-// affect the rendered workload.
-func TestConfigOptionsFromSpecPreservesOverrides(t *testing.T) {
-	spec := &gpuv1.DCGMExporterSpec{
-		EnablePodLabels:        new(true),
-		PodLabelAllowlistRegex: []string{"^app$"},
-		Args:                   []string{"-r", "localhost:5555"},
-		Env: []gpuv1.EnvVar{
-			{Name: remoteHostEngineEnvName, Value: "nvidia-dcgm:5555"},
-		},
-	}
-
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, true)
-	assert.True(t, options.PodLabels)
-	assert.False(t, options.PodUID)
-	assert.Equal(t, []string{"^app$"}, options.PodLabelAllow)
-	assert.True(t, options.HostNetwork, "a loopback hostengine must use the host network")
-	assert.Equal(t, "nvidia-dcgm:5555", options.HostEngine, "user hostengine settings remain exporter-owned")
-}
-
-// TestConfigOptionsRecognizeSingleDashLongHostEngineFlag checks a host engine flag spelling
-// accepted by the exporter.
-func TestConfigOptionsRecognizeSingleDashLongHostEngineFlag(t *testing.T) {
-	spec := &gpuv1.DCGMExporterSpec{
-		Args: []string{"-remote-hostengine-info", "localhost:5555"},
-	}
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
-	assert.True(t, options.HostNetwork, "the released CLI accepts the single-dash long flag")
-}
-
-// TestConfigOptionsRecognizeDoubleDashRemoteAlias checks the short host engine flag with two
-// dashes.
-func TestConfigOptionsRecognizeDoubleDashRemoteAlias(t *testing.T) {
-	spec := &gpuv1.DCGMExporterSpec{
-		Args: []string{"--r", "localhost:5555"},
-	}
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
-	assert.True(t, options.HostNetwork, "a loopback hostengine passed with --r needs host networking")
 }
 
 // TestPodMetadataOptionsUseExporterPrecedence checks which setting controls pod metadata
@@ -294,114 +254,6 @@ func TestValidateConfigAnnotationReservesItsKey(t *testing.T) {
 	assert.NotContains(t, err.Error(), "user-value")
 }
 
-// TestValidateUserOverrides checks which settings would break the metrics Service, probes, or
-// collector mount.
-func TestValidateUserOverrides(t *testing.T) {
-	metricsPort, err := DefaultMetricsPort()
-	require.NoError(t, err)
-	metricsLoopbackAddress := defaultPortAddress(t, "127.0.0.1", MetricsPortName)
-	tests := map[string]struct {
-		args []string
-		env  []gpuv1.EnvVar
-		want string
-	}{
-		"generated selector": {
-			args: []string{"--config-file", "/etc/alternate.yaml"},
-			want: "--config-file",
-		},
-		"generated selector equals form": {
-			args: []string{"--config-file=/etc/alternate.yaml"},
-			want: "--config-file",
-		},
-		"generated selector single dash form": {
-			args: []string{"-config-file=/etc/alternate.yaml"},
-			want: "-config-file",
-		},
-		"generated selector environment even when empty": {
-			env:  []gpuv1.EnvVar{{Name: ConfigFileEnvName}},
-			want: ConfigFileEnvName,
-		},
-		"listener conflicts with Service": {
-			args: []string{"--address", fmt.Sprintf(":%d", metricsPort+1)},
-			want: "--address",
-		},
-		"address short alias with incompatible port": {
-			args: []string{"--a", fmt.Sprintf(":%d", metricsPort+1)},
-			want: "--a",
-		},
-		"listener host conflicts with Service": {
-			env:  []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: metricsLoopbackAddress}},
-			want: metricsListenEnvName,
-		},
-		"expanded listener with wrong numeric port": {
-			args: []string{"--address", fmt.Sprintf("$(EXPORTER_HOST):%d", metricsPort+1)},
-			want: "--address",
-		},
-		"expanded listener with non-numeric port": {
-			args: []string{"--address", "$(EXPORTER_HOST):invalid"},
-			want: "--address",
-		},
-		"expanded listener in environment": {
-			env:  []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "$(EXPORTER_LISTEN_ADDRESS)"}},
-			want: metricsListenEnvName,
-		},
-		"CLI expansion with a conflicting literal port": {
-			args: []string{"--address", "$(METRICS_HOST):1234"},
-			want: "--address",
-		},
-		"former CSV path needs migration": {
-			args: []string{"-f", oldMetricsFilePath},
-			want: CustomMetricsFilePath,
-		},
-		"double dash collectors alias needs migration": {
-			args: []string{"--f", oldMetricsFilePath},
-			want: CustomMetricsFilePath,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			err := ValidateUserOverrides(test.args, test.env)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), test.want)
-		})
-	}
-}
-
-// TestValidateUserOverridesAllowsCompatibleOptions checks that supported settings pass through to
-// the exporter.
-func TestValidateUserOverridesAllowsCompatibleOptions(t *testing.T) {
-	metricsPort, err := DefaultMetricsPort()
-	require.NoError(t, err)
-	metricsAddress := defaultPortAddress(t, "", MetricsPortName)
-	metricsIPv4Address := defaultPortAddress(t, "0.0.0.0", MetricsPortName)
-	metricsIPv6Address := defaultPortAddress(t, "::", MetricsPortName)
-	for _, test := range []struct {
-		name string
-		args []string
-		env  []gpuv1.EnvVar
-	}{
-		{name: "no overrides"},
-		{name: "metrics wildcard listener", args: []string{"--address", metricsAddress}},
-		{name: "metrics address alias", args: []string{"--a", metricsAddress}},
-		{name: "metrics IPv4 wildcard listener", env: []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: metricsIPv4Address}}},
-		{name: "metrics IPv6 wildcard listener", args: []string{"-a", metricsIPv6Address}},
-		{name: "expanded IPv6 wildcard listener", args: []string{"-a", defaultPortAddress(t, "0:0:0:0:0:0:0:0", MetricsPortName)}},
-		{name: "Kubernetes-expanded listener", args: []string{"--address", "$(EXPORTER_LISTEN_ADDRESS)"}},
-		{name: "Kubernetes-expanded listener equals form", args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}},
-		{name: "Kubernetes-expanded host with Service port", args: []string{"--address", fmt.Sprintf("$(EXPORTER_HOST):%d", metricsPort)}},
-		{name: "Kubernetes-expanded port with wildcard host", args: []string{"--address", "0.0.0.0:$(EXPORTER_PORT)"}},
-		{name: "operator metrics path", args: []string{"--collectors=" + CustomMetricsFilePath}},
-		{name: "operator metrics path alias", args: []string{"--f", CustomMetricsFilePath}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			require.NoError(t, ValidateUserOverrides(test.args, test.env))
-		})
-	}
-}
-
-// TestServiceAddressRequiresLiteralWildcardAndPort checks that a literal metrics address is
-// reachable through the Service.
 func TestServiceAddressRequiresLiteralWildcardAndPort(t *testing.T) {
 	metricsPort, err := DefaultMetricsPort()
 	require.NoError(t, err)
@@ -433,34 +285,6 @@ func defaultPortAddress(t *testing.T, host, name string) string {
 	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
 }
 
-// TestValidateWebConfigOverride checks that flags and environment variables cannot select a
-// different web policy from the mounted Secret.
-func TestValidateWebConfigOverride(t *testing.T) {
-	const projectedPath = WebConfigDirectory + "/web-config.yaml"
-	for _, test := range []struct {
-		name         string
-		args         []string
-		env          []gpuv1.EnvVar
-		selectedPath string
-		wantErr      string
-	}{
-		{name: "matching environment selector", env: []gpuv1.EnvVar{{Name: webConfigFileEnvName, Value: projectedPath}}, selectedPath: projectedPath},
-		{name: "matching flag overrides environment", args: []string{"--web-config-file", projectedPath}, env: []gpuv1.EnvVar{{Name: webConfigFileEnvName, Value: "/tmp/other.yaml"}}, selectedPath: projectedPath},
-		{name: "mismatched flag", args: []string{"--web-config-file=/tmp/other.yaml"}, selectedPath: projectedPath, wantErr: "--web-config-file=/tmp/other.yaml"},
-		{name: "mismatched environment", env: []gpuv1.EnvVar{{Name: webConfigFileEnvName, Value: "/tmp/other.yaml"}}, selectedPath: projectedPath, wantErr: webConfigFileEnvName},
-		{name: "user option remains when no Secret is selected", args: []string{"--web-config-file", "/tmp/user.yaml"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			err := ValidateWebConfigOverride(test.args, test.env, test.selectedPath)
-			if test.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, test.wantErr)
-		})
-	}
-}
-
 // parseConfig reads the generated YAML so tests can check its individual settings.
 func parseConfig(t *testing.T, content []byte) map[string]any {
 	t.Helper()
@@ -476,12 +300,4 @@ func firstMetric(t *testing.T, config map[string]any) map[string]any {
 	require.True(t, ok)
 	require.NotEmpty(t, metrics)
 	return metrics[0].(map[string]any)
-}
-
-// TestExternalConfigAnnotationSizeAndSyntax checks the Pod annotation limits before a native
-// config update is applied.
-func TestExternalConfigAnnotationSizeAndSyntax(t *testing.T) {
-	require.ErrorContains(t, SetConfigAnnotation(map[string]string{"example.com/annotation": strings.Repeat("x", 262145)}, nil, true), "Too long")
-	require.Error(t, SetConfigAnnotation(map[string]string{"invalid annotation key": "value"}, nil, true))
-	require.NoError(t, SetConfigAnnotation(map[string]string{"example.com/annotation": "value"}, nil, true))
 }

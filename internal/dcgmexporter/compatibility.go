@@ -17,7 +17,6 @@
 package dcgmexporter
 
 import (
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -123,16 +122,21 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 }
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
-func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
+func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) ResolvedConfig {
+	options.PodUID = PodUIDEnabled(spec)
+	options.PodLabels = PodLabelsEnabled(spec)
+
+	hostEngine := options.HostEngine
+	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, remoteHostEngineFlags...); explicit {
+		hostEngine = value
+	}
+	if isLoopbackHostEngine(hostEngine) {
+		options.HostNetwork = true
+	}
+
+	resolved := ResolvedConfig{Options: options}
+	resolved.filterOptions(spec, []protectedOption{listenerOption(legacyMetricsPort)})
+	resolved.Env = legacyEnv(options, resolved.Env)
 	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
 	return resolved
-}
-
-// validateLegacyConfig rejects selectors that use the Operator-managed version 2 config.
-func validateLegacyConfig(spec *gpuv1.DCGMExporterSpec) error {
-	if spec.NativeConfig != nil || spec.WebConfig != nil {
-		return fmt.Errorf("dcgmExporter.nativeConfig and dcgmExporter.webConfig require an exporter image tagged 4.10.0 or later")
-	}
-	return nil
 }

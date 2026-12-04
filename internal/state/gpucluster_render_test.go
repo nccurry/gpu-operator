@@ -204,7 +204,7 @@ func TestGPUClusterRenderGolden(t *testing.T) {
 			render: func(t *testing.T) []*unstructured.Unstructured {
 				s := newTestDCGMExporterState(t, false)
 				cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-					MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+					Config: csvExporterConfig("custom-dcgm-exporter-metrics"),
 				})
 				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 				require.NoError(t, err)
