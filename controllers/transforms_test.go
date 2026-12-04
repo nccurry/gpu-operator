@@ -2236,8 +2236,6 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	assert.Equal(t, corev1.DNSClusterFirstWithHostNet, ds.Spec.Template.Spec.DNSPolicy)
 	assert.Equal(t, metricsPort, main.Ports[0].ContainerPort)
 	assert.Equal(t, healthPort, main.Ports[1].ContainerPort)
-	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
-	require.NoError(t, err)
 	for _, probe := range []*corev1.Probe{main.StartupProbe, main.LivenessProbe, main.ReadinessProbe} {
 		require.NotNil(t, probe.HTTPGet)
 		assert.Equal(t, "127.0.0.1", probe.HTTPGet.Host)
