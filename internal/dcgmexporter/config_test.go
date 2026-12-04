@@ -31,9 +31,18 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
+// renderConfigFixture renders the base config for focused default tests.
+func renderConfigFixture(options ConfigOptions) ([]byte, error) {
+	config, err := baseConfig(options)
+	if err != nil {
+		return nil, err
+	}
+	return marshalConfig(config)
+}
+
 // TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{})
+	configYAML, err := renderConfigFixture(ConfigOptions{})
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
@@ -60,7 +69,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 // TestRenderConfigUsesOperatorInputs checks that the generated file includes the settings
 // selected by the Operator.
 func TestRenderConfigUsesOperatorInputs(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{
+	configYAML, err := renderConfigFixture(ConfigOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
 		HostEngine:       "nvidia-dcgm:5555",
 		HostNetwork:      true,
@@ -96,7 +105,7 @@ func TestRenderConfigUsesWebConfigSecretPath(t *testing.T) {
 		Key:                  "web.yaml",
 	}}
 	options := ConfigOptionsFromSpec(spec, "", false, false)
-	configYAML, err := RenderConfig(options)
+	configYAML, err := renderConfigFixture(options)
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
@@ -164,9 +173,11 @@ func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.wantUID, PodUIDEnabled(&test.spec))
-			assert.Equal(t, test.wantLabel, PodLabelsEnabled(&test.spec))
-			assert.Equal(t, test.wantUID || test.wantLabel, PodMetadataEnabled(&test.spec))
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.9.0", &test.spec, "", false)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantUID, resolved.Options.PodUID)
+			assert.Equal(t, test.wantLabel, resolved.Options.PodLabels)
+			assert.Equal(t, test.wantUID || test.wantLabel, resolved.ReadPods)
 		})
 	}
 }
@@ -202,7 +213,7 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		{
 			name:    "argument overrides environment",
 			args:    []string{"-a", ":9400"},
-			env:     []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "127.0.0.1:9400"}},
+			env:     []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "0.0.0.0:9400"}},
 			envName: metricsListenEnvName,
 			flags:   []string{"--address", "-a"},
 			want:    ":9400",
@@ -210,10 +221,10 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		},
 		{
 			name:    "collectors shorthand equals",
-			args:    []string{"-f=" + CustomMetricsFilePath},
+			args:    []string{"-f=" + DefaultMetricsFilePath},
 			envName: metricsCollectorsEnvName,
 			flags:   []string{"--collectors", "-f"},
-			want:    CustomMetricsFilePath,
+			want:    DefaultMetricsFilePath,
 			set:     true,
 		},
 		{
@@ -224,7 +235,10 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, set := effectiveStringOption(test.args, test.env, test.envName, test.flags...)
+			spec := &gpuv1.DCGMExporterSpec{Args: test.args, Env: test.env}
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+			require.NoError(t, err)
+			got, set := effectiveStringOption(resolved.effectiveArgs, resolved.effectiveEnv, test.envName, test.flags...)
 			assert.Equal(t, test.set, set)
 			if test.set {
 				assert.Equal(t, test.want, got)
@@ -271,6 +285,8 @@ func TestServiceAddressUsesConfiguredPort(t *testing.T) {
 	assert.True(t, serviceAddress(":12345", configuredPort))
 	assert.True(t, serviceAddress("0.0.0.0:12345", configuredPort))
 	assert.True(t, serviceAddress("[::]:12345", configuredPort))
+	assert.False(t, serviceAddress("[0.0.0.0]:12345", configuredPort))
+	assert.False(t, serviceAddress("[]:12345", configuredPort))
 	assert.False(t, serviceAddress(":9400", configuredPort))
 	assert.False(t, serviceAddress("$(EXPORTER_PORT)", configuredPort))
 }

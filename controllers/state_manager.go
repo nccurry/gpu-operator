@@ -977,14 +977,14 @@ func (n *ClusterPolicyController) step() (gpuv1.State, error) {
 		return gpuv1.Disabled, nil
 	}
 
+	controlsContext := *n
 	if n.stateNames[n.idx] == "state-dcgm-exporter" && n.isStateEnabled("state-dcgm-exporter") {
 		resolved, err := n.prepareClusterPolicyDCGMExporter()
 		if err != nil {
 			return gpuv1.NotReady, err
 		}
 
-		n.exporterConfig = &resolved
-		defer func() { n.exporterConfig = nil }()
+		controlsContext.exporterConfig = &resolved
 
 		if n.exporterWarnings == nil {
 			n.exporterWarnings = &dcgmexporter.WarningLog{}
@@ -993,7 +993,7 @@ func (n *ClusterPolicyController) step() (gpuv1.State, error) {
 	}
 
 	for _, fs := range n.controls[n.idx] {
-		stat, err := fs(*n)
+		stat, err := fs(controlsContext)
 		if err != nil {
 			return stat, err
 		}

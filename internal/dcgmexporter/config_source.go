@@ -40,12 +40,18 @@ const (
 	configField      = "dcgmExporter.config"
 	metricsConfigKey = "dcgm-metrics.csv"
 	configMapDataKey = "metrics"
+	maxConfigDepth   = 64
+	maxConfigWork    = 1 << 20
 )
 
 // splitConfig separates Operator selectors from exporter options.
 func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, *string, error) {
 	if spec.Config == nil {
 		return nil, nil, nil, nil
+	}
+
+	if err := checkConfigInput(spec.Config.Raw); err != nil {
+		return nil, nil, nil, fmt.Errorf("%s %w", configField, err)
 	}
 
 	overlay, err := decodeConfigObject(spec.Config.Raw)
@@ -117,16 +123,11 @@ func readConfigOverlay(ctx context.Context, reader client.Reader, namespace stri
 		return nil, fmt.Errorf("%s key %q was not found in ConfigMap %q", configField, key, name)
 	}
 
-	var mapping map[string]any
-	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(&mapping); err != nil || mapping == nil {
-		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a single YAML mapping", configField, name, key)
+	if err := checkConfigInput(data); err != nil {
+		return nil, fmt.Errorf("%s ConfigMap %q key %q %w", configField, name, key, err)
 	}
 	// Use the same YAML scalar conversion as a Kubernetes client submitting the CR.
-	raw, err := yaml.YAMLToJSON(data)
+	raw, err := yaml.YAMLToJSONStrict(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
 	}
@@ -141,6 +142,41 @@ func readConfigOverlay(ctx context.Context, reader client.Reader, namespace stri
 	}
 
 	return overlay, nil
+}
+
+// checkConfigInput bounds YAML expansion before converting aliases or rendering indentation.
+func checkConfigInput(raw []byte) error {
+	var document yamlv3.Node
+	decoder := yamlv3.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(&document); err != nil || len(document.Content) != 1 || document.Content[0].Kind != yamlv3.MappingNode {
+		return errors.New("must contain a YAML mapping")
+	}
+	if err := decoder.Decode(new(yamlv3.Node)); !errors.Is(err, io.EOF) {
+		return errors.New("must contain a single YAML mapping")
+	}
+
+	budget := maxConfigWork
+	if !fitsConfigBudget(document.Content[0], 0, &budget) {
+		return errors.New("is too large or deeply nested to render")
+	}
+	return nil
+}
+
+// fitsConfigBudget charges for each expanded node and its approximate indentation.
+func fitsConfigBudget(node *yamlv3.Node, depth int, budget *int) bool {
+	*budget -= len(node.Value) + 2*depth + 1
+	if *budget < 0 || depth > maxConfigDepth {
+		return false
+	}
+	if node.Kind == yamlv3.AliasNode {
+		return fitsConfigBudget(node.Alias, depth+1, budget)
+	}
+	for _, child := range node.Content {
+		if !fitsConfigBudget(child, depth+1, budget) {
+			return false
+		}
+	}
+	return true
 }
 
 // decodeConfigObject preserves numbers from either normalized source.

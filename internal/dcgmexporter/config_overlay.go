@@ -104,7 +104,7 @@ func (r *ResolvedConfig) protectServer(config, base map[string]any, metricsPort 
 
 		host, port, err := net.SplitHostPort(address)
 		_, healthPort, _ := net.SplitHostPort(health)
-		return err == nil && port == healthPort && wildcardHost(host)
+		return err == nil && port == healthPort && wildcardHost(address, host)
 	})
 	r.keepConfigValue(server, "web_config_file", "server.web_config_file", base["web_config_file"], exactConfigValue(r.Options.WebConfigFilePath))
 	if _, exists := server["systemd_socket"]; exists {
@@ -175,9 +175,10 @@ func (r *ResolvedConfig) applyOverlay(base, overlay map[string]any, metricsPort 
 	}
 	name, _ := metrics["name"].(string)
 	file, isFile := metrics["file"].(string)
+	file = strings.TrimSpace(file)
 	fields, areFields := metrics["fields"].([]any)
 	if (metrics["file"] != nil && !isFile) || (metrics["fields"] != nil && !areFields) ||
-		strings.TrimSpace(name) == "" || (strings.TrimSpace(file) != "") == (len(fields) > 0) {
+		strings.TrimSpace(name) == "" || (file != "") == (len(fields) > 0) {
 		return nil, fmt.Errorf("%s.metrics[0] requires a name and either a CSV file or inline fields", configField)
 	}
 
@@ -241,6 +242,7 @@ func (r *ResolvedConfig) protectSources(config, metric map[string]any) error {
 	}
 
 	file, _ := metric["file"].(string)
+	file = strings.TrimSpace(file)
 	if file != "" && !path.IsAbs(file) {
 		file = path.Join(ConfigFileDirectory, file)
 	}
