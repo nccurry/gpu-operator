@@ -54,13 +54,12 @@ daemonsets:
     # maximum number of nodes to simultaneously apply pod updates on.
     # can be specified either as number or percentage of nodes. Default 1.
     maxUnavailable: "1"
-  # Optional: pod-level security context applied to ALL operand DaemonSets.
+  # Optional Pod security context for ClusterPolicy operands and the GPUCluster exporter.
   # Example (SELinux):
   # podSecurityContext:
   #   seLinuxOptions:
   #     type: spc_t
   #     level: s0
-  # Note: This must be rendered into ClusterPolicy by the Helm template.
   # Per-operand overrides are not supported yet.
 
 validator:
@@ -419,9 +418,9 @@ dcgmExporter:
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
 
   # Reference a complete v2 exporter configuration. The named ConfigMap must be
-  # immutable and in the Operator namespace. Use a new name for each config revision;
-  # changing this reference rolls the exporter Pods. The existing `config` setting
-  # above continues to select only the custom metrics CSV.
+  # immutable and in the Operator namespace. Use a new name for each config revision.
+  # Changing the reference updates the Pod template. With OnDelete, replace the
+  # exporter Pods to apply it. The `config` setting selects the custom metrics CSV.
   nativeConfig:
     name: ""
     key: ""
