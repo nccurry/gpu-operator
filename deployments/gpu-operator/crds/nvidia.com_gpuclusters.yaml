@@ -54,8 +54,8 @@ spec:
             properties:
               daemonsets:
                 description: |-
-                  Daemonsets defines the common configuration applied to all DaemonSets deployed
-                  by the GPUCluster controller.
+                  Daemonsets contains shared settings for GPUCluster operands.
+                  The exporter DaemonSet uses updateStrategy and rollingUpdate.
                 properties:
                   annotations:
                     additionalProperties:
@@ -306,8 +306,8 @@ spec:
                   priorityClassName:
                     type: string
                   rollingUpdate:
-                    description: 'Optional: Configuration for rolling update of all
-                      DaemonSet pods'
+                    description: RollingUpdate configures rolling updates for DaemonSets
+                      that use the shared strategy.
                     properties:
                       maxUnavailable:
                         type: string
