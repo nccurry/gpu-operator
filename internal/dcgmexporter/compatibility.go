@@ -18,7 +18,6 @@ package dcgmexporter
 
 import (
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -60,9 +59,9 @@ func usesDedicatedHealth(image string) bool {
 	return err == nil && !parsed.LessThan(dedicatedHealthVersion)
 }
 
-// LegacyEnv passes the Operator's settings as environment variables for older images.
+// legacyEnv passes the Operator's settings as environment variables for older images.
 // Explicit user variables replace the corresponding defaults.
-func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
+func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
 		{Name: "DCGM_EXPORTER_LISTEN", Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
@@ -112,8 +111,7 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 		}}
 	}
 
-	container.Ports = slices.DeleteFunc(container.Ports, func(port corev1.ContainerPort) bool { return port.Name == HealthPortName })
-	container.Ports = mergeContainerPorts(container.Ports, []corev1.ContainerPort{{Name: MetricsPortName, ContainerPort: legacyMetricsPort}})
+	container.Ports = []corev1.ContainerPort{{Name: MetricsPortName, ContainerPort: legacyMetricsPort}}
 
 	container.StartupProbe = probe()
 	container.StartupProbe.PeriodSeconds = 5
@@ -125,7 +123,7 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
 func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolved := ResolvedConfig{Options: options, Env: LegacyEnv(options, overrides)}
+	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
 	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
 	return resolved
 }

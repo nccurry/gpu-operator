@@ -31,7 +31,8 @@ type ResolvedConfig struct {
 	Options           ConfigOptions
 	ContainerDefaults corev1.Container
 	Env               []gpuv1.EnvVar
-	ConfigFilePath    string
+	ConfigVolume      *corev1.Volume
+	ConfigVolumeMount *corev1.VolumeMount
 	ConfigYAML        []byte
 }
 
@@ -56,8 +57,11 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 		return ResolvedConfig{}, err
 	}
 	resolved.ConfigYAML = data
-	resolved.ConfigFilePath = ConfigFilePath
-	resolved.Env = append(slices.Clone(spec.Env), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: resolved.ConfigFilePath})
+	resolved.ConfigVolume = generatedConfigVolume()
+	resolved.ConfigVolumeMount = &corev1.VolumeMount{
+		Name: ConfigVolumeName, MountPath: ConfigFileDirectory, ReadOnly: true,
+	}
+	resolved.Env = append(slices.Clone(spec.Env), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
 	return resolved, nil
 }
 
@@ -65,7 +69,7 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	defaults := r.ContainerDefaults
 	ports := container.Ports
-	if r.ConfigFilePath == "" {
+	if r.ConfigVolume == nil {
 		ports = slices.DeleteFunc(ports, func(port corev1.ContainerPort) bool {
 			return port.Name == HealthPortName
 		})
@@ -75,4 +79,19 @@ func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	container.StartupProbe = defaults.StartupProbe
 	container.LivenessProbe = defaults.LivenessProbe
 	container.ReadinessProbe = defaults.ReadinessProbe
+}
+
+// generatedConfigVolume projects the Pod annotation into the exporter's config file.
+func generatedConfigVolume() *corev1.Volume {
+	return &corev1.Volume{
+		Name: ConfigVolumeName,
+		VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
+			Items: []corev1.DownwardAPIVolumeFile{{
+				Path: ConfigFileName,
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath: "metadata.annotations['" + ConfigAnnotation + "']",
+				},
+			}},
+		}},
+	}
 }
