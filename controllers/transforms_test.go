@@ -2599,7 +2599,7 @@ func TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing
 	}
 
 	withoutOptIn := newDaemonSet()
-	err = TransformDCGMExporter(withoutOptIn, spec, controller)
+	err := TransformDCGMExporter(withoutOptIn, spec, controller)
 	require.NoError(t, err)
 	assert.False(t, withoutOptIn.Spec.Template.Spec.HostNetwork)
 	assert.NotContains(t, withoutOptIn.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "localhost:5555")

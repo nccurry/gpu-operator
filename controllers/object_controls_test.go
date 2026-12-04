@@ -2668,7 +2668,7 @@ func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.Equal(t, updatedBinding.Subjects, retainedBinding.Subjects)
 	clusterPolicy.Spec.DCGMExporter.Args = nil
 	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{"invalid key": "value"}
-	_, err = ClusterRole(controller)
+	_, err := ClusterRole(controller)
 	require.ErrorContains(t, err, "invalid key")
 	_, err = ClusterRoleBinding(controller)
 	require.ErrorContains(t, err, "invalid key")
@@ -2682,7 +2682,6 @@ func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.ErrorContains(t, err, "reserved")
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), &rbacv1.ClusterRole{}))
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), &rbacv1.ClusterRoleBinding{}))
-
 }
 
 // TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation checks that a global Pod annotation
@@ -2725,7 +2724,7 @@ func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) 
 		runtime:           gpuv1.Containerd,
 	}
 
-	err = preProcessDaemonSet(daemonSet, controller)
+	err := preProcessDaemonSet(daemonSet, controller)
 	require.ErrorContains(t, err, "reserved")
 }
 
