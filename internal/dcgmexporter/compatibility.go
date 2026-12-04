@@ -103,10 +103,27 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	return env
 }
 
+// ApplyLegacyDeploymentDefaults sets the port and probes for older exporters.
+func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
+	probe := func() *corev1.Probe {
+		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(legacyMetricsPort)},
+		}}
+	}
+
+	container.Ports = []corev1.ContainerPort{{Name: MetricsPortName, ContainerPort: legacyMetricsPort}}
+
+	container.StartupProbe = probe()
+	container.StartupProbe.PeriodSeconds = 5
+	container.StartupProbe.FailureThreshold = 60
+	container.LivenessProbe = probe()
+	container.LivenessProbe.PeriodSeconds = 5
+	container.ReadinessProbe = probe()
+}
+
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
 func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
 	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
-	resolved.ContainerDefaults = exporterProbes(intstr.FromInt32(legacyMetricsPort), "/health", "/health", "")
-	resolved.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: legacyMetricsPort}}
+	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
 	return resolved
 }

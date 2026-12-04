@@ -20,7 +20,6 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -47,15 +46,8 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 	}
 
 	resolved := ResolvedConfig{Options: options}
-	host := ""
-	if options.HostNetwork {
-		host = "127.0.0.1"
-	}
-
-	resolved.ContainerDefaults = exporterProbes(intstr.FromString(HealthPortName), "/healthz", "/readyz", host)
-	resolved.ContainerDefaults.Ports = []corev1.ContainerPort{
-		{Name: "metrics", ContainerPort: metricsPort},
-		{Name: HealthPortName, ContainerPort: HealthPort},
+	if err := ApplyDeploymentDefaults(&resolved.ContainerDefaults, options.HostNetwork); err != nil {
+		return ResolvedConfig{}, err
 	}
 
 	data, err := RenderConfig(options)
@@ -71,46 +63,17 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 	return resolved, nil
 }
 
-// exporterProbes gives the exporter time to initialize before liveness checks begin.
-func exporterProbes(port intstr.IntOrString, livePath, readyPath, host string) corev1.Container {
-	probe := func(path string) *corev1.Probe {
-		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: port, Host: host},
-		}}
-	}
-
-	container := corev1.Container{
-		StartupProbe:   probe(livePath),
-		LivenessProbe:  probe(livePath),
-		ReadinessProbe: probe(readyPath),
-	}
-	container.StartupProbe.PeriodSeconds = 5
-	container.StartupProbe.FailureThreshold = 60
-	container.LivenessProbe.PeriodSeconds = 5
-	return container
-}
-
 // ApplyContainerDefaults sets the exporter ports and probes while keeping unrelated ports.
 func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	defaults := r.ContainerDefaults
-	ports := slices.Clone(container.Ports)
+	ports := container.Ports
 	if r.ConfigVolume == nil {
 		ports = slices.DeleteFunc(ports, func(port corev1.ContainerPort) bool {
 			return port.Name == HealthPortName
 		})
 	}
-	for _, port := range defaults.Ports {
-		index := slices.IndexFunc(ports, func(existing corev1.ContainerPort) bool {
-			return existing.Name == port.Name
-		})
-		if index == -1 {
-			ports = append(ports, port)
-			continue
-		}
-		ports[index].ContainerPort = port.ContainerPort
-	}
 
-	container.Ports = ports
+	container.Ports = mergeContainerPorts(ports, defaults.Ports)
 	container.StartupProbe = defaults.StartupProbe
 	container.LivenessProbe = defaults.LivenessProbe
 	container.ReadinessProbe = defaults.ReadinessProbe

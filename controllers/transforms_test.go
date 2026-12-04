@@ -1532,6 +1532,7 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 			}} {
 				service := &corev1.Service{
 					ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+					Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "gpu-metrics", Port: 9400}}},
 				}
 				service = service.DeepCopy()
 				config := &gpuv1.ClusterPolicySpec{
@@ -2200,17 +2201,23 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 // TestTransformDCGMExporter410Config checks the config file, mounts, and health checks for a 4.10
 // exporter.
 func TestTransformDCGMExporter410Config(t *testing.T) {
+	metricsPort, err := dcgmexporter.DefaultMetricsPort()
+	require.NoError(t, err)
+	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	require.NoError(t, err)
+	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
+	require.NoError(t, err)
 	container := corev1.Container{
 		Name: "dcgm-exporter",
 		Env:  []corev1.EnvVar{{Name: "CUSTOM_SETTING", Value: "kept"}},
 		Args: []string{"--fail-on-init-error=false"},
 		Ports: []corev1.ContainerPort{
-			{Name: "metrics", ContainerPort: 9400},
+			{Name: dcgmexporter.MetricsPortName, ContainerPort: metricsPort},
 			{Name: dcgmexporter.HealthPortName, ContainerPort: 1},
 		},
-		StartupProbe:   &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(9400)}}},
-		LivenessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(9400)}}},
-		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(9400)}}},
+		StartupProbe:   &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/stale", Port: intstr.FromInt32(1)}}},
+		LivenessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/stale", Port: intstr.FromInt32(1)}}},
+		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/stale", Port: intstr.FromInt32(1)}}},
 	}
 	ds := NewDaemonset().WithContainer(container).WithHostPathVolume("pod-gpu-resources", "/var/lib/kubelet/pod-resources", nil)
 	spec := &gpuv1.ClusterPolicySpec{
@@ -2232,7 +2239,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 		},
 	}
 
-	err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+	err = TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
 	require.NoError(t, err)
 
 	main := &ds.Spec.Template.Spec.Containers[0]
@@ -2242,15 +2249,26 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	assert.True(t, ds.Spec.Template.Spec.AutomountServiceAccountToken != nil && *ds.Spec.Template.Spec.AutomountServiceAccountToken)
 	assert.True(t, ds.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, corev1.DNSClusterFirstWithHostNet, ds.Spec.Template.Spec.DNSPolicy)
-	assert.Equal(t, int32(9400), main.Ports[0].ContainerPort)
-	assert.Equal(t, dcgmexporter.HealthPort, main.Ports[1].ContainerPort)
+	assert.Equal(t, metricsPort, main.Ports[0].ContainerPort)
+	assert.Equal(t, healthPort, main.Ports[1].ContainerPort)
 	for _, probe := range []*corev1.Probe{main.StartupProbe, main.LivenessProbe, main.ReadinessProbe} {
 		require.NotNil(t, probe.HTTPGet)
 		assert.Equal(t, "127.0.0.1", probe.HTTPGet.Host)
 		assert.Equal(t, dcgmexporter.HealthPortName, probe.HTTPGet.Port.String())
 	}
-	assert.Equal(t, "/healthz", main.StartupProbe.HTTPGet.Path)
-	assert.Equal(t, "/readyz", main.ReadinessProbe.HTTPGet.Path)
+	for _, pair := range []struct {
+		got  *corev1.Probe
+		want *corev1.Probe
+	}{
+		{got: main.StartupProbe, want: defaults.StartupProbe},
+		{got: main.LivenessProbe, want: defaults.LivenessProbe},
+		{got: main.ReadinessProbe, want: defaults.ReadinessProbe},
+	} {
+		want := pair.want.DeepCopy()
+		want.HTTPGet.Host = "127.0.0.1"
+		want.HTTPGet.Port = intstr.FromString(dcgmexporter.HealthPortName)
+		assert.Equal(t, want, pair.got)
+	}
 
 	configVolume := findVolume(t, ds.Spec.Template.Spec.Volumes, dcgmexporter.ConfigVolumeName)
 	require.NotNil(t, configVolume.DownwardAPI)
@@ -2272,7 +2290,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 
 	var rendered map[string]any
 	require.NoError(t, yaml.Unmarshal(configBytes, &rendered))
-	assert.Equal(t, "127.0.0.1:9401", rendered["server"].(map[string]any)["listen_health"])
+	assert.Equal(t, fmt.Sprintf("127.0.0.1:%d", healthPort), rendered["server"].(map[string]any)["listen_health"])
 	sources := rendered["sources"].(map[string]any)
 	assert.Equal(t, "nvidia-dcgm:5555", sources["dcgm"].(map[string]any)["hostengine"])
 	assert.Equal(t, map[string]any{"mapping_dir": "/run/nvidia/dcgm-job-mapping"}, sources["hpc_jobs"])
@@ -2286,9 +2304,24 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterServiceAssetUsesNamedMetricsTarget checks that the scrape Service follows the
+// named container port.
+func TestDCGMExporterServiceAssetUsesNamedMetricsTarget(t *testing.T) {
+	data, err := os.ReadFile("../assets/state-dcgm-exporter/0400_service.yaml")
+	require.NoError(t, err)
+	var service corev1.Service
+	require.NoError(t, yaml.Unmarshal(data, &service))
+	require.Len(t, service.Spec.Ports, 1)
+	assert.Equal(t, "gpu-metrics", service.Spec.Ports[0].Name)
+	assert.Equal(t, int32(9400), service.Spec.Ports[0].Port)
+	assert.Equal(t, intstr.FromString(dcgmexporter.MetricsPortName), service.Spec.Ports[0].TargetPort)
+}
+
 // TestTransformDCGMExporter410RejectsUnsafeOverrides checks that user settings cannot replace the
 // managed config file or break the metrics Service.
 func TestTransformDCGMExporter410RejectsUnsafeOverrides(t *testing.T) {
+	metricsPort, err := dcgmexporter.DefaultMetricsPort()
+	require.NoError(t, err)
 	for _, test := range []struct {
 		name string
 		args []string
@@ -2297,7 +2330,7 @@ func TestTransformDCGMExporter410RejectsUnsafeOverrides(t *testing.T) {
 	}{
 		{name: "config file flag", args: []string{"--config-file", "/tmp/custom.yaml"}, want: "selects a separate config file"},
 		{name: "empty config file env", env: []gpuv1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}, want: "DCGM_EXPORTER_CONFIG_FILE"},
-		{name: "listener breaks service", args: []string{"--address", "127.0.0.1:9400"}, want: "conflicts with the Operator Service"},
+		{name: "listener breaks service", args: []string{"--address", fmt.Sprintf("127.0.0.1:%d", metricsPort)}, want: "keep a wildcard listener"},
 		{name: "old custom CSV path", env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}}, want: "former custom metrics path"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
