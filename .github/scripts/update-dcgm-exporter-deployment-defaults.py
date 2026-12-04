@@ -16,6 +16,7 @@
 """Render the pinned exporter chart and update the embedded port/probe data."""
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -30,10 +31,18 @@ except ImportError as exc:
 
 CHART_NAME = "dcgm-exporter"
 CHART_VERSION = "4.10.0"
+CHART_SHA256 = "2717f86f35b18d65df8c6363c89ef14aa9beb026314855c0164f211f3ff6bc52"
 CHART_REPOSITORY = "https://nvidia.github.io/dcgm-exporter/helm-charts"
 DEFAULT_OUTPUT = Path("internal/dcgmexporter/deployment_defaults.json")
 METRICS_PORT_NAME = "metrics"
 HEALTH_PORT_NAME = "health"
+PROBE_TIMING_FIELDS = {
+    "initialDelaySeconds",
+    "timeoutSeconds",
+    "periodSeconds",
+    "successThreshold",
+    "failureThreshold",
+}
 
 
 def run(command):
@@ -69,10 +78,10 @@ def named_port(ports, name):
 
     port = matches[0]
     number = port.get("containerPort")
-    if not isinstance(number, int) or not 1 <= number <= 65535:
+    if type(number) is not int or not 1 <= number <= 65535:
         raise ValueError(f"container port {name!r} must be a valid TCP port")
-    if port.get("hostPort", 0):
-        raise ValueError(f"container port {name!r} must not set hostPort")
+    if set(port) - {"name", "containerPort", "protocol"}:
+        raise ValueError(f"container port {name!r} must specify only name, containerPort and protocol")
     if port.get("protocol", "TCP") != "TCP":
         raise ValueError(f"container port {name!r} must use TCP")
     return number
@@ -114,6 +123,12 @@ def validate_probe(probe, name, path):
         or handler.get("path") != path
     ):
         raise ValueError(f"chart {name} must use HTTP GET {path} on the named health port")
+    if set(handler) - {"path", "port", "scheme"} or set(probe) - PROBE_TIMING_FIELDS - {"httpGet"}:
+        raise ValueError(f"chart {name} may only set its HTTP path, port, scheme and timing")
+    for field in PROBE_TIMING_FIELDS.intersection(probe):
+        minimum = 0 if field == "initialDelaySeconds" else 1
+        if type(probe[field]) is not int or not minimum <= probe[field] <= 2**31 - 1:
+            raise ValueError(f"chart {name}.{field} must be an integer from {minimum} to {2**31 - 1}")
 
 
 def extract_deployment_defaults(manifests, chart_version):
@@ -147,6 +162,8 @@ def extract_deployment_defaults(manifests, chart_version):
 
     container = matches[0]
     ports = container.get("ports", [])
+    if len(ports) != 2:
+        raise ValueError("chart exporter must declare only the metrics and health ports")
     metrics_port = named_port(ports, METRICS_PORT_NAME)
     health_port = named_port(ports, HEALTH_PORT_NAME)
     if metrics_port == health_port:
@@ -181,7 +198,7 @@ def extract_deployment_defaults(manifests, chart_version):
     }
 
 
-def get_chart(helm, chart_path, version, temporary_directory):
+def get_chart(helm, chart_path, version, archive_sha256, temporary_directory):
     """Open a local chart or fetch the pinned release and check its identity."""
     if chart_path:
         chart = Path(chart_path)
@@ -200,6 +217,8 @@ def get_chart(helm, chart_path, version, temporary_directory):
             ]
         )
         chart = temporary_directory / f"{CHART_NAME}-{version}.tgz"
+        if hashlib.sha256(chart.read_bytes()).hexdigest() != archive_sha256.lower():
+            raise ValueError(f"downloaded {CHART_NAME} {version} chart does not match the expected SHA-256")
 
     metadata = yaml.safe_load(run([helm, "show", "chart", str(chart)]))
     if metadata.get("name") != CHART_NAME:
@@ -214,13 +233,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chart", help="local chart directory or archive; defaults to the pinned public chart")
     parser.add_argument("--chart-version", default=CHART_VERSION, help="required DCGM Exporter chart version")
+    parser.add_argument("--chart-sha256", default=CHART_SHA256, help="expected SHA-256 of the downloaded chart")
     parser.add_argument("--helm", default="helm", help="Helm executable")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="generated defaults JSON path")
     args = parser.parse_args()
 
     try:
         with tempfile.TemporaryDirectory(prefix="dcgm-exporter-chart-") as temporary_directory:
-            chart = get_chart(args.helm, args.chart, args.chart_version, Path(temporary_directory))
+            chart = get_chart(
+                args.helm, args.chart, args.chart_version, args.chart_sha256, Path(temporary_directory)
+            )
             rendered = run(
                 [
                     args.helm,
