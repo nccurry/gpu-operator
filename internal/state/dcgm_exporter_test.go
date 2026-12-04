@@ -83,6 +83,7 @@ func newTestDCGMExporterState(t *testing.T, serviceMonitorCRD bool) *configurabl
 	return s.(*dcgmExporterState).configurableState
 }
 
+// newDCGMExporterSyncClient prepares the API types and optional monitoring resources used during Sync.
 func newDCGMExporterSyncClient(t *testing.T, serviceMonitorCRD bool, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -378,17 +379,13 @@ func TestDCGMExporterConfigOverlayAndWebSecretProjection(t *testing.T) {
 // TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn checks that the GPUCluster exporter can
 // reach a loopback host engine only with host networking.
 func TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
-	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{
-		HostEngine:  "localhost:5555",
-		HostNetwork: true,
-		DRA:         true,
-	})
-	require.NoError(t, err)
+	const configYAML = "sources: {dcgm: {hostengine: localhost:5555}}"
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "loopback-config", Namespace: "test-operator"},
 		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": string(configBytes)},
+		Data:       map[string]string{"exporter.yaml": configYAML},
 	}
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -416,6 +413,7 @@ func TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	assert.Equal(t, "127.0.0.1", daemonSet.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
 }
 
+// TestDCGMExporterSyncConfigRevisions checks which configuration and permissions survive an invalid update.
 func TestDCGMExporterSyncConfigRevisions(t *testing.T) {
 	const namespace = "test-operator"
 	const configKey = "exporter.yaml"
@@ -745,6 +743,7 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-dra", sm.GetName())
 }
 
+// TestDCGMExporterSyncRemovesOnlyOwnedDisabledServiceMonitor keeps monitors managed by other controllers.
 func TestDCGMExporterSyncRemovesOnlyOwnedDisabledServiceMonitor(t *testing.T) {
 	const namespace = "test-operator"
 	const name = "nvidia-dcgm-exporter-dra"

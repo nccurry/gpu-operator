@@ -2510,14 +2510,13 @@ func TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet(t *testing.T) {
 // or remove permissions to read Pods.
 func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	const operatorNamespace = "operator"
-	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{PodUID: true})
-	require.NoError(t, err)
+	const configYAML = "sources: {kubernetes: {pod_uid: true}}"
 
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: operatorNamespace},
 		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": string(configBytes)},
+		Data:       map[string]string{"exporter.yaml": configYAML},
 	}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2690,14 +2689,13 @@ func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 // cannot take over the managed config key.
 func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) {
 	const operatorNamespace = "operator"
-	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{})
-	require.NoError(t, err)
+	const configYAML = "{}"
 
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config", Namespace: operatorNamespace},
 		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": string(configBytes)},
+		Data:       map[string]string{"exporter.yaml": configYAML},
 	}
 
 	scheme := runtime.NewScheme()

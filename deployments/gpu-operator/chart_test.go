@@ -50,6 +50,7 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
+// TestExporterConfigValues checks how both chart modes pass new and legacy settings to the Operator.
 func TestExporterConfigValues(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
@@ -166,30 +167,7 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 					output, err := cmd.CombinedOutput()
 					require.NoError(t, err, string(output))
 
-					var exporter map[string]any
-					var csv *corev1.ConfigMap
-					for doc := range strings.SplitSeq(string(output), "\n---\n") {
-						var meta metav1.PartialObjectMetadata
-						require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
-						switch meta.Kind {
-						case "ClusterPolicy", "GPUCluster":
-							require.Equal(t, kind, meta.Kind)
-							require.Nil(t, exporter)
-							var resource struct {
-								Spec struct {
-									DCGMExporter map[string]any
-								}
-							}
-							require.NoError(t, yaml.Unmarshal([]byte(doc), &resource))
-							exporter = resource.Spec.DCGMExporter
-						case "ConfigMap":
-							if meta.Name != csvName {
-								continue
-							}
-							csv = &corev1.ConfigMap{}
-							require.NoError(t, yaml.Unmarshal([]byte(doc), csv))
-						}
-					}
+					exporter, csv := readExporterChartObjects(t, string(output), kind, csvName)
 					require.Equal(t, true, exporter["enabled"])
 					require.Equal(t, "dcgm-exporter", exporter["image"])
 					for _, key := range []string{"config", "rbac", "enablePodLabels", "enablePodUID", "podLabelAllowlistRegex", "webConfig"} {
@@ -212,6 +190,38 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 	}
 }
 
+// readExporterChartObjects finds the exporter settings and its optional legacy metrics ConfigMap.
+func readExporterChartObjects(t *testing.T, output, kind, csvName string) (map[string]any, *corev1.ConfigMap) {
+	t.Helper()
+
+	var exporter map[string]any
+	var csv *corev1.ConfigMap
+	for doc := range strings.SplitSeq(output, "\n---\n") {
+		var meta metav1.PartialObjectMetadata
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
+		switch meta.Kind {
+		case "ClusterPolicy", "GPUCluster":
+			require.Equal(t, kind, meta.Kind)
+			require.Nil(t, exporter)
+			var resource struct {
+				Spec struct {
+					DCGMExporter map[string]any
+				}
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(doc), &resource))
+			exporter = resource.Spec.DCGMExporter
+		case "ConfigMap":
+			if meta.Name != csvName {
+				continue
+			}
+			csv = &corev1.ConfigMap{}
+			require.NoError(t, yaml.Unmarshal([]byte(doc), csv))
+		}
+	}
+	return exporter, csv
+}
+
+// TestLegacyExporterCSVRejectsInvalidName checks invalid names before the chart creates a ConfigMap.
 func TestLegacyExporterCSVRejectsInvalidName(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
@@ -228,6 +238,7 @@ func TestLegacyExporterCSVRejectsInvalidName(t *testing.T) {
 	}
 }
 
+// TestExporterWebConfigRejectsPartialSelector checks that users supply both Secret selector fields.
 func TestExporterWebConfigRejectsPartialSelector(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")

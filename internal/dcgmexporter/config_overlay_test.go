@@ -117,7 +117,7 @@ func TestExporterConfigSourceErrors(t *testing.T) {
 		data   string
 		want   string
 	}{
-		"scalar":        {"true", "", "must be a YAML mapping"},
+		"scalar":        {"true", "", "must contain a YAML mapping"},
 		"two sources":   {"configMap: {name: team-v2, key: exporter.yaml}\nserver: {}", "", "either direct exporter options or configMap"},
 		"missing name":  {"configMap: {key: exporter.yaml}", "", ".configMap.name"},
 		"missing key":   {"configMap: {name: team-v2}", "", ".configMap.key"},
@@ -142,6 +142,17 @@ func TestExporterConfigSourceErrors(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+// TestExporterConfigBoundsInput checks that short, readable aliases work and oversized input fails early.
+func TestExporterConfigBoundsInput(t *testing.T) {
+	assert.NoError(t, checkConfigInput([]byte("server: &listen {listen_health: ':9401'}\nother: *listen")))
+
+	deep := "server: " + strings.Repeat("{section: ", maxConfigDepth) + "true" + strings.Repeat("}", maxConfigDepth)
+	assert.ErrorContains(t, checkConfigInput([]byte(deep)), "too large or deeply nested")
+
+	reused := "source: &text " + strings.Repeat("a", 20*1024) + "\nrefs: [" + strings.Repeat("*text, ", 60) + "]"
+	assert.ErrorContains(t, checkConfigInput([]byte(reused)), "too large or deeply nested")
 }
 
 // TestExporterConfigRepairsManagedWiring checks the projected paths and the warning fields.
@@ -218,6 +229,7 @@ func TestExporterConfigChecksEffectiveFacilities(t *testing.T) {
 		"HPC YAML without mount":          {config: "sources: {hpc_jobs: {mapping_dir: /jobs}}", want: "requires a directory mounted"},
 		"HPC env without mount":           {env: []gpuv1.EnvVar{{Name: hpcMappingEnvName, Value: "/jobs"}}, want: "requires a directory mounted"},
 		"HPC flag disables env":           {args: []string{"--hpc-job-mapping-dir="}, env: []gpuv1.EnvVar{{Name: hpcMappingEnvName, Value: "/jobs"}}},
+		"YAML CSV path without mount":     {config: "metrics: [{name: default, file: ' " + CustomMetricsFilePath + " '}]", want: "without the mount"},
 		"CSV path without mount":          {args: []string{"-f", CustomMetricsFilePath}, want: "without the mount"},
 		"container enrichment":            {args: []string{"--container-labels"}, want: "container runtime socket"},
 		"DRA required without Kubernetes": {config: "metrics: [{name: default, file: " + DefaultMetricsFilePath + ", enrichment: {kubernetes: false, dra: true}}]", dra: true, want: "DRA enrichment requires Kubernetes enrichment"},

@@ -83,15 +83,6 @@ type ConfigOptions struct {
 	HPCJobMappingDir  string
 }
 
-// RenderConfig returns a v2 exporter configuration file.
-func RenderConfig(options ConfigOptions) ([]byte, error) {
-	config, err := baseConfig(options)
-	if err != nil {
-		return nil, err
-	}
-	return marshalConfig(config)
-}
-
 // baseConfig translates shared workload defaults into exporter YAML settings.
 func baseConfig(options ConfigOptions) (map[string]any, error) {
 	defaults, err := DefaultDeploymentDefaults()
@@ -252,31 +243,6 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	}
 
 	return options
-}
-
-// PodUIDEnabled returns whether the effective exporter settings enable pod UID enrichment.
-// Command-line flags take precedence over environment variables, which take
-// precedence over the typed Operator field.
-func PodUIDEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	return effectiveBoolOption(spec.IsPodUIDEnabled(), spec.Args, spec.Env, podUIDEnvName, "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid")
-}
-
-// PodLabelsEnabled returns whether the effective exporter settings enable pod-label enrichment.
-// Command-line flags take precedence over environment variables, which take
-// precedence over the typed Operator field.
-func PodLabelsEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	return effectiveBoolOption(spec.IsPodLabelsEnabled(), spec.Args, spec.Env, podLabelsEnvName, "--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels")
-}
-
-// PodMetadataEnabled reports whether either effective pod metadata option is enabled.
-func PodMetadataEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	return PodUIDEnabled(spec) || PodLabelsEnabled(spec)
 }
 
 // isLoopbackHostEngine checks whether reaching a host engine requires access to the node's
