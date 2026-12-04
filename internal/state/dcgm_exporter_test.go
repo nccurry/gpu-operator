@@ -1039,3 +1039,38 @@ func csvExporterConfig(name string) *apiextensionsv1.JSON {
 func referencedExporterConfig(name, key string) *apiextensionsv1.JSON {
 	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"configMap":{"name":%q,"key":%q}}`, name, key)}
 }
+
+// TestDCGMExporterClearsPodSecurityContext checks removal from a persisted exporter Pod template.
+func TestDCGMExporterClearsPodSecurityContext(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := newDCGMExporterSyncClient(t, false)
+	state, err := NewStateDCGMExporter(k8sClient, "test-operator", k8sClient.Scheme(), dcgmExporterManifestDir)
+	require.NoError(t, err)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s",
+		Image:      "dcgm-exporter",
+		Version:    "4.10.0",
+	})
+	cr.UID = "exporter-pod-security"
+	daemonSetKey := client.ObjectKey{Name: "nvidia-dcgm-exporter-dra", Namespace: "test-operator"}
+
+	configured := &corev1.PodSecurityContext{
+		FSGroup:            new(int64(2000)),
+		SupplementalGroups: []int64{3000},
+	}
+	cr.Spec.Daemonsets.PodSecurityContext = configured
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	before := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, before))
+	assert.Equal(t, configured, before.Spec.Template.Spec.SecurityContext)
+	require.NotNil(t, before.Spec.Template.Spec.Containers[0].SecurityContext)
+
+	cr.Spec.Daemonsets.PodSecurityContext = nil
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	after := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, after))
+	assert.Nil(t, after.Spec.Template.Spec.SecurityContext)
+	assert.Equal(t, before.Spec.Template.Spec.Containers[0].SecurityContext, after.Spec.Template.Spec.Containers[0].SecurityContext)
+}
