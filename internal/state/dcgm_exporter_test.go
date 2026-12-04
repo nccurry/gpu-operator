@@ -404,7 +404,7 @@ func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
 		want string
 	}{
 		{name: "config selector env", spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}}, want: dcgmexporter.ConfigFileEnvName},
-		{name: "listener conflict", spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--address", fmt.Sprintf("127.0.0.1:%d", metricsPort)}}, want: "conflicts with the Operator Service"},
+		{name: "listener conflict", spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--address", fmt.Sprintf("127.0.0.1:%d", metricsPort)}}, want: "keep a wildcard listener"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
