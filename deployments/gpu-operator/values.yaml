@@ -54,12 +54,13 @@ daemonsets:
     # maximum number of nodes to simultaneously apply pod updates on.
     # can be specified either as number or percentage of nodes. Default 1.
     maxUnavailable: "1"
-  # Optional pod security context for ClusterPolicy operands and the GPUCluster exporter.
+  # Optional: pod-level security context applied to ALL operand DaemonSets.
   # Example (SELinux):
   # podSecurityContext:
   #   seLinuxOptions:
   #     type: spc_t
   #     level: s0
+  # Note: This must be rendered into ClusterPolicy by the Helm template.
   # Per-operand overrides are not supported yet.
 
 validator:
@@ -342,13 +343,6 @@ dcgmExporter:
   imagePullPolicy: IfNotPresent
   env: []
   resources: {}
-  # Omit securityContext to keep the privileged exporter default.
-  # A supplied value replaces the entire container security context, even {}.
-  # With a separate DCGM host engine, you can run the exporter with fewer
-  # privileges. Check that /metrics still includes the counters and workload
-  # labels you rely on. See docs/dcgm-exporter-security.md for an example.
-  # For a non-root exporter using webConfig, set daemonsets.podSecurityContext.fsGroup
-  # so the exporter can read the group-readable web configuration Secret.
   hostPID: false
   hostNetwork: false
   # HPC job mapping configuration for correlating GPU metrics with HPC workload manager jobs

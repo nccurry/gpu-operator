@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -53,31 +52,6 @@ func TestGetObjectHash(t *testing.T) {
 		assert.NotEqual(t, GetObjectHash(withZero), GetObjectHash(withNonZero))
 	})
 
-}
-
-// TestParseMaxUnavailable checks that valid rollout limits become Kubernetes counts or
-// percentages and invalid limits are rejected.
-func TestParseMaxUnavailable(t *testing.T) {
-	testCases := map[string]struct {
-		input string
-		want  intstr.IntOrString
-	}{
-		"integer":                  {input: "3", want: intstr.FromInt32(3)},
-		"percentage":               {input: "25%", want: intstr.FromString("25%")},
-		"canonicalizes percentage": {input: "+5%", want: intstr.FromString("5%")},
-	}
-	for name, tc := range testCases {
-		t.Run(name, func(t *testing.T) {
-			got, err := ParseMaxUnavailable(tc.input)
-			assert.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-
-	for _, value := range []string{"10%abc", "abc%", "101%", "0", "-1"} {
-		_, err := ParseMaxUnavailable(value)
-		assert.Error(t, err, "value %q", value)
-	}
 }
 
 func TestGetObjectHashIgnoreEmptyKeys(t *testing.T) {

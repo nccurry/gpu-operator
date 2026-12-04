@@ -26,11 +26,9 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/davecgh/go-spew/spew"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -148,20 +146,6 @@ func SetEnvVar(envvars []string, key, value string) []string {
 		return strings.HasPrefix(e, key+"=")
 	})
 	return append(envvars, key+"="+value)
-}
-
-// ParseMaxUnavailable converts a positive DaemonSet limit expressed as a count or percentage.
-func ParseMaxUnavailable(value string) (intstr.IntOrString, error) {
-	number, percent := strings.CutSuffix(value, "%")
-	count, err := strconv.ParseInt(number, 10, 32)
-	if err != nil || count <= 0 || (percent && count > 100) {
-		return intstr.IntOrString{}, fmt.Errorf("maxUnavailable must be a positive count or a percentage from 1%% to 100%%, got %q", value)
-	}
-
-	if percent {
-		return intstr.FromString(strconv.FormatInt(count, 10) + "%"), nil
-	}
-	return intstr.FromInt32(int32(count)), nil
 }
 
 // WriteFileAtomically writes content to the specified file via a temp file + rename,

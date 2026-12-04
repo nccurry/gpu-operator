@@ -21,11 +21,14 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -33,7 +36,6 @@ import (
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
-	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
 const (
@@ -229,9 +231,16 @@ func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.Dae
 		return strategy, nil
 	}
 
-	value, err := utils.ParseMaxUnavailable(daemonsets.RollingUpdate.MaxUnavailable)
-	if err != nil {
-		return appsv1.DaemonSetUpdateStrategy{}, fmt.Errorf("failed to apply rolling update config: %s", err)
+	maxUnavailable := daemonsets.RollingUpdate.MaxUnavailable
+	number, percent := strings.CutSuffix(maxUnavailable, "%")
+	count, err := strconv.ParseInt(number, 10, 32)
+	if err != nil || count <= 0 || (percent && count > 100) {
+		return appsv1.DaemonSetUpdateStrategy{}, fmt.Errorf("maxUnavailable must be a positive count or a percentage from 1%% to 100%%, got %q", maxUnavailable)
+	}
+
+	value := intstr.FromInt32(int32(count))
+	if percent {
+		value = intstr.FromString(strconv.FormatInt(count, 10) + "%")
 	}
 	strategy.RollingUpdate = &appsv1.RollingUpdateDaemonSet{MaxUnavailable: &value}
 

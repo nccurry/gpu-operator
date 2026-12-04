@@ -1071,10 +1071,6 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:resourceRequirements"
 	Resources *ResourceRequirements `json:"resources,omitempty"`
 
-	// SecurityContext sets security options for this container. If set, it replaces
-	// the default settings. If omitted, the container runs in privileged mode.
-	SecurityContext *corev1.SecurityContext `json:"securityContext,omitempty"`
-
 	// Optional: List of arguments
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Arguments"
