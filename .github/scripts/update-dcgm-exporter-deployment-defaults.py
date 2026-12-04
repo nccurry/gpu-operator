@@ -37,6 +37,7 @@ HEALTH_PORT_NAME = "health"
 
 
 def run(command):
+    """Run Helm and include its error output if the command fails."""
     try:
         result = subprocess.run(command, check=True, text=True, capture_output=True)
     except subprocess.CalledProcessError as exc:
@@ -46,6 +47,7 @@ def run(command):
 
 
 def find_one(objects, kind, description):
+    """Find the chart object that supplies the settings to copy."""
     matches = [
         item
         for item in objects
@@ -60,9 +62,11 @@ def find_one(objects, kind, description):
 
 
 def named_port(ports, name):
+    """Read a container port the Operator can use without binding a host port."""
     matches = [port for port in ports if port.get("name") == name]
     if len(matches) != 1:
         raise ValueError(f"expected one container port named {name!r}, found {len(matches)}")
+
     port = matches[0]
     number = port.get("containerPort")
     if not isinstance(number, int) or not 1 <= number <= 65535:
@@ -75,6 +79,7 @@ def named_port(ports, name):
 
 
 def listen_port(address, description):
+    """Read the TCP port from an exporter listener address."""
     try:
         port = int(address.rsplit(":", 1)[1])
     except (AttributeError, IndexError, ValueError) as exc:
@@ -85,10 +90,12 @@ def listen_port(address, description):
 
 
 def validate_service(service, metrics_port):
+    """Check that the chart Service sends scrapes to the metrics port."""
     ports = service.get("spec", {}).get("ports", [])
     matches = [port for port in ports if port.get("name") == METRICS_PORT_NAME]
     if len(matches) != 1:
         raise ValueError("expected one chart Service port named metrics")
+
     port = matches[0]
     if port.get("port") != metrics_port:
         raise ValueError("chart Service and container metrics ports do not match")
@@ -98,6 +105,7 @@ def validate_service(service, metrics_port):
 
 
 def validate_probe(probe, name, path):
+    """Check that a kubelet probe uses the expected path and health port."""
     handler = probe.get("httpGet") if isinstance(probe, dict) else None
     if (
         not handler
@@ -109,6 +117,7 @@ def validate_probe(probe, name, path):
 
 
 def project(manifests, chart_version):
+    """Copy the ports and probes the Operator needs from the rendered chart."""
     objects = list(yaml.safe_load_all(manifests))
     daemonset = find_one(objects, "DaemonSet", "DaemonSet")
     service = find_one(objects, "Service", "metrics Service")
@@ -143,6 +152,7 @@ def project(manifests, chart_version):
     if metrics_port == health_port:
         raise ValueError("metrics and health ports must be distinct")
 
+    # The file, Service, and container must agree on their ports.
     config = yaml.safe_load(config_map["data"]["config.yaml"])
     metrics_address = config.get("outputs", {}).get("prometheus", {}).get("listen", "")
     health_address = config.get("server", {}).get("listen_health", "")
@@ -172,6 +182,7 @@ def project(manifests, chart_version):
 
 
 def get_chart(helm, chart_path, version, temporary_directory):
+    """Open a local chart or fetch the pinned release and check its identity."""
     if chart_path:
         chart = Path(chart_path)
     else:
@@ -199,6 +210,7 @@ def get_chart(helm, chart_path, version, temporary_directory):
 
 
 def main():
+    """Render the exporter chart and save its validated deployment defaults."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chart", help="local chart directory or archive; defaults to the pinned public chart")
     parser.add_argument("--chart-version", default=CHART_VERSION, help="required DCGM Exporter chart version")
