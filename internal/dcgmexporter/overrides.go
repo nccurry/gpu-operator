@@ -252,7 +252,8 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 		}
 
 		r.effectiveArgs = append(r.effectiveArgs, flag+"="+input.value)
-		if token.known && token.value != raw || separate && input.known && input.value != args[i] {
+		// Leave a supported dynamic address for the kubelet to expand.
+		if input.known && (token.known && token.value != raw || separate && input.value != args[i]) {
 			r.Args = append(r.Args, literalOption(flag+"="+input.value))
 		} else {
 			r.Args = append(r.Args, rawArgument)

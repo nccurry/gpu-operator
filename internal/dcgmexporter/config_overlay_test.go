@@ -448,6 +448,12 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, spec.Args, resolved.Args)
 		assert.True(t, resolved.Options.HostNetwork)
+
+		spec.Env = []gpuv1.EnvVar{{Name: "REMOTE_FLAG", Value: "--remote-hostengine-info"}}
+		spec.Args[0] = "$(REMOTE_FLAG)"
+		resolved, err = ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"--remote-hostengine-info", "$(NODE_NAME):5555"}, resolved.Args)
 	})
 }
 
