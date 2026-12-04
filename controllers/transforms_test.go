@@ -2283,14 +2283,11 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	}
 }
 
-func TestTransformDCGMExporterServiceUsesNamedMetricsTarget(t *testing.T) {
-	service := &corev1.Service{Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
-		Name:       "gpu-metrics",
-		Port:       9400,
-		TargetPort: intstr.FromInt32(1),
-	}}}}
-
-	require.NoError(t, TransformDCGMExporterService(service, &gpuv1.ClusterPolicySpec{}))
+func TestDCGMExporterServiceAssetUsesNamedMetricsTarget(t *testing.T) {
+	data, err := os.ReadFile("../assets/state-dcgm-exporter/0400_service.yaml")
+	require.NoError(t, err)
+	var service corev1.Service
+	require.NoError(t, yaml.Unmarshal(data, &service))
 	require.Len(t, service.Spec.Ports, 1)
 	assert.Equal(t, "gpu-metrics", service.Spec.Ports[0].Name)
 	assert.Equal(t, int32(9400), service.Spec.Ports[0].Port)
