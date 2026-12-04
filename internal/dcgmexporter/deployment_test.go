@@ -52,7 +52,7 @@ func TestResolveExporterConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{tc.envOverride}}
 
-			resolved, err := ResolveExporterConfig(tc.image, spec, "", false)
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", tc.image, spec, "", false)
 			require.NoError(t, err)
 
 			require.Equal(t, tc.probePath, resolved.ContainerDefaults.StartupProbe.HTTPGet.Path)

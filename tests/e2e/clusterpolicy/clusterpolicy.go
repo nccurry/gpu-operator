@@ -26,7 +26,6 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -295,9 +294,8 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 		g.Expect(index).NotTo(gomega.Equal(-1), "daemonset %s has no %s container", ds.Name, app)
 
 		container := containers[index]
-		configYAML, err := exporterConfigFromDaemonSet(ctx, clients, ds)
-		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to read exporter config for %s", ds.Name)
-		if configYAML == nil {
+		configYAML, hasConfig := ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]
+		if !hasConfig {
 			g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{
 				Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue,
 			}), "daemonset %s must select the standalone DCGM host engine", ds.Name)
@@ -311,7 +309,7 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 				} `json:"dcgm"`
 			} `json:"sources"`
 		}
-		g.Expect(yaml.Unmarshal(configYAML, &config)).
+		g.Expect(yaml.Unmarshal([]byte(configYAML), &config)).
 			To(gomega.Succeed(), "failed to decode the exporter config for daemonset %s", ds.Name)
 		g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{
 			Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath,
@@ -320,37 +318,6 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 			"daemonset %s must select the standalone DCGM host engine", ds.Name)
 	})
 	ginkgo.GinkgoWriter.Printf("Daemonset %s uses DCGM host engine %s (%s)\n", app, dcgmRemoteHostEngineEnvValue, elapsed.Round(time.Second))
-}
-
-// exporterConfigFromDaemonSet reads the config selected by the rendered workload.
-func exporterConfigFromDaemonSet(ctx context.Context, clients e2eoperator.Clients, ds *appsv1.DaemonSet) ([]byte, error) {
-	if generated, found := ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]; found {
-		return []byte(generated), nil
-	}
-
-	for _, volume := range ds.Spec.Template.Spec.Volumes {
-		if volume.Name != dcgmexporter.ConfigVolumeName || volume.ConfigMap == nil {
-			continue
-		}
-
-		config, err := clients.Kube.CoreV1().ConfigMaps(ds.Namespace).Get(ctx, volume.ConfigMap.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range volume.ConfigMap.Items {
-			if item.Path == dcgmexporter.ConfigFileName {
-				if value, found := config.Data[item.Key]; found {
-					return []byte(value), nil
-				}
-				if value, found := config.BinaryData[item.Key]; found {
-					return value, nil
-				}
-			}
-		}
-		return nil, fmt.Errorf("ConfigMap %s does not provide %s", config.Name, dcgmexporter.ConfigFileName)
-	}
-
-	return nil, nil
 }
 
 func waitForLegacyDriverImageVersion(ctx context.Context, clients e2eoperator.Clients, version string) {

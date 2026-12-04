@@ -1,14 +1,13 @@
-{{- if .Values.dcgmExporter.config }}
-{{- if and (.Values.dcgmExporter.config.create) (not (empty .Values.dcgmExporter.config.data)) }}
+{{- $config := .Values.dcgmExporter.config | default dict }}
+{{- if and $config.create $config.data }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Values.dcgmExporter.config.name }}
+  name: {{ $config.name | quote }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "gpu-operator.labels" . | nindent 4 }}
 data:
   dcgm-metrics.csv: |
-{{- .Values.dcgmExporter.config.data | nindent 4 }}
-{{- end }}
+{{- $config.data | nindent 4 }}
 {{- end }}

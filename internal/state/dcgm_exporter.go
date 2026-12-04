@@ -60,6 +60,7 @@ func NewStateDCGMExporter(
 	if err != nil {
 		return nil, err
 	}
+	warnings := &dcgmexporter.WarningLog{}
 	return &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
@@ -69,24 +70,20 @@ func NewStateDCGMExporter(
 			spec := cr.Spec.DCGMExporter
 			return spec.Repository, spec.Image, spec.Version
 		},
-		imageEnvName:    dcgmExporterImageEnvName,
-		buildRenderData: buildDCGMExporterRenderData,
+		imageEnvName: dcgmExporterImageEnvName,
+		buildRenderData: func(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
+			return buildDCGMExporterRenderData(ctx, s, cr, imagePath, apiVersion, openshiftVersion, warnings)
+		},
 	}, nil
 }
 
-func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
+func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string, warnings *dcgmexporter.WarningLog) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
-	}
-
-	// Mount a collector CSV only when the user selects a ConfigMap.
-	metricsConfigName := ""
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		metricsConfigName = spec.MetricsConfig.Name
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
@@ -104,32 +101,21 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		serviceMonitorEnabled = false
 	}
 
-	resolved, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
+	resolved, err := dcgmexporter.ResolveExporterConfig(ctx, s.client, s.namespace, imagePath, spec, remoteHostEngine, true)
 	if err != nil {
 		return nil, err
-	}
-
-	webConfig, err := dcgmexporter.ResolveWebConfig(ctx, s.client, s.namespace, spec.WebConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	var nativeConfig *dcgmexporter.NativeConfigFeatures
-	if spec.NativeConfig != nil {
-		nativeConfig, err = dcgmexporter.ResolveNativeConfig(ctx, s.client, s.namespace, spec.NativeConfig, resolved.Options.NativeConfigOptions())
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
 	if resolved.ConfigVolume != nil {
-		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolved.ConfigYAML, nativeConfig != nil); err != nil {
+		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolved.ConfigYAML); err != nil {
 			return nil, err
 		}
 	}
+
+	warnings.Log(log.FromContext(ctx), cr, spec, resolved)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -152,6 +138,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Daemonsets:                   &daemonsets,
 		UpdateStrategy:               updateStrategy,
 		Env:                          resolved.Env,
+		Args:                         resolved.Args,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
@@ -161,7 +148,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  resolved.Options.HostNetwork,
-		MetricsConfigName:            metricsConfigName,
+		MetricsConfigName:            resolved.Options.MetricsConfigName,
 		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
 		ContainerDefaults:            &resolved.ContainerDefaults,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
@@ -169,7 +156,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}
-	if webConfig != nil {
+	if webConfig := resolved.WebConfig; webConfig != nil {
 		volume, mount := webConfig.Volume(), dcgmexporter.WebConfigVolumeMount()
 		renderData.WebConfigVolume, renderData.WebConfigMount = &volume, &mount
 	}

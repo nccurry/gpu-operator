@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1442,12 +1443,12 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{
 		DCGMExporter: gpuv1.DCGMExporterSpec{
-			Repository:    "nvcr.io/nvidia/k8s",
-			Image:         "dcgm-exporter",
-			Version:       "4.9.0",
-			MetricsConfig: &gpuv1.DCGMExporterMetricsConfig{Name: "counters"},
-			Args:          []string{"--collectors=/user/flags.csv"},
-			Env:           []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
+			Repository: "nvcr.io/nvidia/k8s",
+			Image:      "dcgm-exporter",
+			Version:    "4.9.0",
+			Config:     csvExporterConfig("counters"),
+			Args:       []string{"--collectors=/user/flags.csv"},
+			Env:        []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
 		},
 	}
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
@@ -2038,7 +2039,7 @@ func TestTransformDCGMExporter(t *testing.T) {
 					Image:           "dcgm-exporter",
 					Version:         "4.10.0",
 					ImagePullPolicy: "IfNotPresent",
-					MetricsConfig:   &gpuv1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+					Config:          csvExporterConfig("custom-dcgm-exporter-metrics"),
 				},
 				DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(true)},
 			},
@@ -2175,7 +2176,7 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	resolved, err := resolveClusterPolicyExporter("dcgm-exporter:4.10.0", spec)
+	resolved, err := resolveClusterPolicyExporter("dcgm-exporter:4.10.0", spec, ClusterPolicyController{})
 	require.NoError(t, err)
 	if expected.Spec.Template.Annotations == nil {
 		expected.Spec.Template.Annotations = make(map[string]string)
@@ -2224,7 +2225,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 			Repository:             "nvcr.io/nvidia/k8s",
 			Image:                  "dcgm-exporter",
 			Version:                "4.10.0",
-			MetricsConfig:          &gpuv1.DCGMExporterMetricsConfig{Name: "nvidia-dcgm-exporter-config"},
+			Config:                 csvExporterConfig("nvidia-dcgm-exporter-config"),
 			HostNetwork:            newBoolPtr(false),
 			EnablePodLabels:        newBoolPtr(true),
 			EnablePodUID:           newBoolPtr(true),
@@ -2310,60 +2311,23 @@ func TestDCGMExporterServiceAssetUsesNamedMetricsTarget(t *testing.T) {
 	assert.Equal(t, intstr.FromString(dcgmexporter.MetricsPortName), service.Spec.Ports[0].TargetPort)
 }
 
-// TestTransformDCGMExporter410RejectsUnsafeOverrides checks that user settings cannot replace the
-// managed config file or break the metrics Service.
-func TestTransformDCGMExporter410RejectsUnsafeOverrides(t *testing.T) {
-	metricsPort, err := dcgmexporter.DefaultMetricsPort()
-	require.NoError(t, err)
-	for _, test := range []struct {
-		name string
-		args []string
-		env  []gpuv1.EnvVar
-		want string
-	}{
-		{name: "config file flag", args: []string{"--config-file", "/tmp/custom.yaml"}, want: "selects a separate config file"},
-		{name: "empty config file env", env: []gpuv1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}, want: "DCGM_EXPORTER_CONFIG_FILE"},
-		{name: "listener breaks service", args: []string{"--address", fmt.Sprintf("127.0.0.1:%d", metricsPort)}, want: "keep a wildcard listener"},
-		{name: "old custom CSV path", env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}}, want: "former custom metrics path"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
-			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
-				Repository: "nvcr.io/nvidia/k8s",
-				Image:      "dcgm-exporter",
-				Version:    "4.10.0",
-				Env:        test.env,
-				Args:       test.args,
-			}}
-			err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
-			require.ErrorContains(t, err, test.want)
-		})
-	}
-
-	t.Run("no overrides accepted", func(t *testing.T) {
-		ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
-		spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
-			Repository: "nvcr.io/nvidia/k8s",
-			Image:      "dcgm-exporter",
-			Version:    "4.10.0",
-		}}
-		require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
-	})
-}
-
-// TestTransformDCGMExporter410PassesKubernetesExpandedAddressToExporter checks that the Operator
-// leaves address expansion to Kubernetes.
-func TestTransformDCGMExporter410PassesKubernetesExpandedAddressToExporter(t *testing.T) {
+// TestTransformDCGMExporter410RestoresManagedWiring checks that incompatible settings
+// never reach the exporter container.
+func TestTransformDCGMExporter410RestoresManagedWiring(t *testing.T) {
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s",
 		Image:      "dcgm-exporter",
 		Version:    "4.10.0",
-		Args:       []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"},
+		Args:       []string{"--config-file", "/tmp/custom.yaml", "--address=$(EXPORTER_LISTEN_ADDRESS)", "--collect-interval=5000"},
+		Env:        []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
 	}}
 
 	require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
-	assert.Equal(t, []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}, ds.Spec.Template.Spec.Containers[0].Args)
+	container := ds.Spec.Template.Spec.Containers[0]
+	assert.Equal(t, []string{"--collect-interval=5000"}, container.Args)
+	assert.Equal(t, []corev1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath}}, container.Env)
+	assert.Contains(t, ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "listen: :9400")
 }
 
 // TestTransformDCGMExporter410RejectsReservedOrOversizedAnnotations checks that invalid
@@ -2438,6 +2402,29 @@ func TestPreProcessDCGMExporterDaemonSetGlobalAnnotations(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterPreflightIncludesNRI checks the final annotation size before permissions change.
+func TestDCGMExporterPreflightIncludesNRI(t *testing.T) {
+	const annotation = "example.com/padding"
+	policy := &gpuv1.ClusterPolicy{Spec: gpuv1.ClusterPolicySpec{
+		DCGMExporter: gpuv1.DCGMExporterSpec{Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0"},
+	}}
+	template := NewDaemonset().WithName("nvidia-dcgm-exporter").WithContainer(corev1.Container{Name: "dcgm-exporter"}).DaemonSet
+	controller := ClusterPolicyController{singleton: policy, resources: []Resources{{DaemonSet: *template}}}
+
+	resolved, err := controller.prepareClusterPolicyDCGMExporter()
+	require.NoError(t, err)
+
+	const annotationLimit = 256 * 1024
+	used := len(dcgmexporter.ConfigAnnotation) + len(resolved.ConfigYAML) + len(annotation)
+	policy.Spec.Daemonsets.Annotations = map[string]string{annotation: strings.Repeat("x", annotationLimit-used)}
+	_, err = controller.prepareClusterPolicyDCGMExporter()
+	require.NoError(t, err)
+
+	policy.Spec.CDI.NRIPluginEnabled = new(true)
+	_, err = controller.prepareClusterPolicyDCGMExporter()
+	require.ErrorContains(t, err, "annotation limit")
+}
+
 // findVolume locates a named volume so tests can check its source.
 func findVolume(t *testing.T, volumes []corev1.Volume, name string) *corev1.Volume {
 	t.Helper()
@@ -2462,30 +2449,27 @@ func findVolumeMount(t *testing.T, mounts []corev1.VolumeMount, name string) cor
 	return corev1.VolumeMount{}
 }
 
-// TestTransformDCGMExporterLegacyPinRejectsNativeConfig checks that an old exporter cannot select
+// TestTransformDCGMExporterLegacyPinRejectsConfigOverlay checks that an old exporter cannot select
 // the Operator's 4.10 config mount.
-func TestTransformDCGMExporterLegacyPinRejectsNativeConfig(t *testing.T) {
+func TestTransformDCGMExporterLegacyPinRejectsConfigOverlay(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
-		NativeConfig: &corev1.ConfigMapKeySelector{},
+		Config: referencedExporterConfig("", ""),
 	}}
 
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 	require.ErrorContains(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{}), "require an exporter image tagged 4.10.0 or later")
 }
 
-// TestTransformDCGMExporterNativeConfigAndWebConfig checks that ClusterPolicy mounts the chosen
+// TestTransformDCGMExporterConfigOverlayAndWebConfig checks that ClusterPolicy mounts the chosen
 // config and web Secret together.
-func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
+func TestTransformDCGMExporterConfigOverlayAndWebConfig(t *testing.T) {
 	spec := gpuv1.DCGMExporterSpec{
 		Repository:   "nvcr.io/nvidia/cloud-native",
 		Image:        "dcgm-exporter",
 		Version:      "v4.10.0",
 		EnablePodUID: new(true),
-		NativeConfig: &corev1.ConfigMapKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-config-v1"},
-			Key:                  "custom-exporter.yaml",
-		},
+		Config:       referencedExporterConfig("exporter-config-v1", "custom-exporter.yaml"),
 		WebConfig: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-web-v1"},
 			Key:                  "web-config.yaml",
@@ -2496,9 +2480,9 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 
 	immutable := true
 	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: spec.NativeConfig.Name, Namespace: "operator"},
+		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: "operator"},
 		Immutable:  &immutable,
-		Data:       map[string]string{spec.NativeConfig.Key: string(configBytes)},
+		Data:       map[string]string{"custom-exporter.yaml": string(configBytes)},
 	}
 
 	secret := &corev1.Secret{
@@ -2537,12 +2521,10 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 		}
 	}
 	require.NotNil(t, configVolume)
-	require.NotNil(t, configVolume.ConfigMap)
-	assert.Equal(t, spec.NativeConfig.Name, configVolume.ConfigMap.Name)
-	require.Len(t, configVolume.ConfigMap.Items, 1)
-	assert.Equal(t, spec.NativeConfig.Key, configVolume.ConfigMap.Items[0].Key)
-	assert.Equal(t, dcgmexporter.ConfigFileName, configVolume.ConfigMap.Items[0].Path)
-	assert.NotContains(t, daemonSet.Spec.Template.Annotations, dcgmexporter.ConfigAnnotation)
+	require.NotNil(t, configVolume.DownwardAPI)
+	require.Len(t, configVolume.DownwardAPI.Items, 1)
+	assert.Equal(t, dcgmexporter.ConfigFileName, configVolume.DownwardAPI.Items[0].Path)
+	assert.Contains(t, daemonSet.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "web_config_file:")
 	require.NotNil(t, podSpec.AutomountServiceAccountToken)
 	assert.True(t, *podSpec.AutomountServiceAccountToken)
 
@@ -2580,9 +2562,9 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	})
 }
 
-// TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn checks that a native loopback
+// TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn checks that a native loopback
 // host engine requires an explicit host networking choice.
-func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
+func TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{HostEngine: "localhost:5555", HostNetwork: true})
 	require.NoError(t, err)
 
@@ -2608,10 +2590,7 @@ func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.
 		Image:       "dcgm-exporter",
 		Version:     "v4.10.0",
 		HostNetwork: newBoolPtr(false),
-		NativeConfig: &corev1.ConfigMapKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: configMap.Name},
-			Key:                  "exporter.yaml",
-		},
+		Config:      referencedExporterConfig(configMap.Name, "exporter.yaml"),
 	}}
 	newDaemonSet := func() *appsv1.DaemonSet {
 		return NewDaemonset().WithContainer(corev1.Container{
@@ -2622,8 +2601,9 @@ func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.
 
 	withoutOptIn := newDaemonSet()
 	err = TransformDCGMExporter(withoutOptIn, spec, controller)
-	require.ErrorContains(t, err, "set dcgmExporter.hostNetwork=true")
+	require.NoError(t, err)
 	assert.False(t, withoutOptIn.Spec.Template.Spec.HostNetwork)
+	assert.NotContains(t, withoutOptIn.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "localhost:5555")
 
 	spec.DCGMExporter.HostNetwork = newBoolPtr(true)
 	withOptIn := newDaemonSet()
@@ -6151,4 +6131,14 @@ func TestTransformOpenShiftDriverToolkitKeepsComponentLabel(t *testing.T) {
 	require.NotEqual(t, DriverLabelValue, ds.Spec.Template.Labels[DriverLabelKey])
 	require.Equal(t, DriverAppComponentLabelValue, ds.Labels[AppComponentLabelKey])
 	require.Equal(t, DriverAppComponentLabelValue, ds.Spec.Template.Labels[AppComponentLabelKey])
+}
+
+// csvExporterConfig selects the deprecated collector ConfigMap in render tests.
+func csvExporterConfig(name string) *apiextensionsv1.JSON {
+	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"name":%q}`, name)}
+}
+
+// referencedExporterConfig selects an immutable config revision in render tests.
+func referencedExporterConfig(name, key string) *apiextensionsv1.JSON {
+	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"configMap":{"name":%q,"key":%q}}`, name, key)}
 }

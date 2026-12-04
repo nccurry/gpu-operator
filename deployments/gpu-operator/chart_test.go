@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -46,215 +47,191 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
-// TestExporterConfigValuesCanBeMissingFromOlderRelease checks that saved Helm values still render
-// when they omit the new selectors.
-func TestExporterConfigValuesCanBeMissingFromOlderRelease(t *testing.T) {
+func TestExporterConfigValues(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	for _, test := range []struct {
-		name    string
+	const csvName = "custom-metrics"
+	const csvData = "DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz)."
+	tests := map[string]struct {
 		values  string
-		wantCR  string
-		otherCR string
+		want    map[string]any
+		wantCSV bool
 	}{
-		{
-			name: "ClusterPolicy",
+		"defaults": {},
+		"missing and empty maps in saved values": {
+			values: "dcgmExporter: {config: {}, rbac: null, webConfig: null}",
+		},
+		"direct YAML": {
 			values: `
-clusterPolicy:
-  deployCR: true
-gpuCluster:
-  deployCR: false
-driver:
-  nvidiaDriverCRD: {enabled: true}
 dcgmExporter:
-  nativeConfig: null
-  webConfig: null
+  rbac: {readPods: true}
+  config:
+    metrics:
+    - name: gpu
+      every: 10s
+      entities: [gpu, mig]
+    sources:
+      kubernetes:
+        pod_uid: true
+        pod_labels: {enabled: false, allow: ["^app$"]}
+    observability: {logs: {format: json, level: "true"}}
 `,
-			wantCR:  "kind: ClusterPolicy",
-			otherCR: "kind: GPUCluster",
+			want: map[string]any{
+				"rbac": map[string]any{"readPods": true},
+				"config": map[string]any{
+					"metrics": []any{map[string]any{
+						"name": "gpu", "every": "10s", "entities": []any{"gpu", "mig"},
+					}},
+					"sources": map[string]any{
+						"kubernetes": map[string]any{
+							"pod_uid": true, "pod_labels": map[string]any{"enabled": false, "allow": []any{"^app$"}},
+						},
+					},
+					"observability": map[string]any{"logs": map[string]any{"format": "json", "level": "true"}},
+				},
+			},
 		},
-		{
-			name: "GPUCluster",
+		"ConfigMap and web references": {
 			values: `
-clusterPolicy:
-  deployCR: false
-gpuCluster:
-  deployCR: true
-driver:
-  nvidiaDriverCRD: {enabled: true}
 dcgmExporter:
-  nativeConfig: null
-  webConfig: null
+  rbac: {readPods: false}
+  config:
+    configMap: {name: exporter-config, key: "true"}
+  webConfig: {name: exporter-web, key: "false"}
 `,
-			wantCR:  "kind: GPUCluster",
-			otherCR: "kind: ClusterPolicy",
+			want: map[string]any{
+				"rbac":      map[string]any{"readPods": false},
+				"config":    map[string]any{"configMap": map[string]any{"name": "exporter-config", "key": "true"}},
+				"webConfig": map[string]any{"name": "exporter-web", "key": "false"},
+			},
 		},
-		{
-			name: "ClusterPolicy empty selectors",
-			values: `clusterPolicy: {deployCR: true}
-gpuCluster: {deployCR: false}
-dcgmExporter: {nativeConfig: {}, webConfig: {}}
+		"legacy CSV with YAML overrides": {
+			values: fmt.Sprintf(`
+dcgmExporter:
+  enablePodLabels: true
+  enablePodUID: true
+  podLabelAllowlistRegex: ["^app$"]
+  config:
+    name: %s
+    create: true
+    data: |-
+      %s
+    observability: {logs: {format: json}}
+`, csvName, csvData),
+			want: map[string]any{
+				"enablePodLabels":        true,
+				"enablePodUID":           true,
+				"podLabelAllowlistRegex": []any{"^app$"},
+				"config": map[string]any{
+					"name":          csvName,
+					"observability": map[string]any{"logs": map[string]any{"format": "json"}},
+				},
+			},
+			wantCSV: true,
+		},
+		"existing legacy CSV with explicit false and empty switches": {
+			values: `
+dcgmExporter:
+  enablePodLabels: false
+  enablePodUID: false
+  podLabelAllowlistRegex: []
+  config: {name: custom-metrics, create: false, data: ""}
 `,
-			wantCR:  "kind: ClusterPolicy",
-			otherCR: "kind: GPUCluster",
+			want: map[string]any{
+				"enablePodLabels":        false,
+				"enablePodUID":           false,
+				"podLabelAllowlistRegex": []any{},
+				"config":                 map[string]any{"name": csvName},
+			},
 		},
-		{
-			name: "GPUCluster empty selectors",
-			values: `clusterPolicy: {deployCR: false}
-gpuCluster: {deployCR: true}
+	}
+	for kind, gpuClusterEnabled := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
+		t.Run(kind, func(t *testing.T) {
+			for name, test := range tests {
+				t.Run(name, func(t *testing.T) {
+					values := fmt.Sprintf(`
+clusterPolicy: {deployCR: %t}
+gpuCluster: {deployCR: %t}
 driver: {nvidiaDriverCRD: {enabled: true}}
-dcgmExporter: {nativeConfig: {}, webConfig: {}}
-`,
-			wantCR:  "kind: GPUCluster",
-			otherCR: "kind: ClusterPolicy",
-		},
-		{
-			name: "ClusterPolicy selectors missing from older release values",
-			values: `clusterPolicy: {deployCR: true}
-gpuCluster: {deployCR: false}
-`,
-			wantCR:  "kind: ClusterPolicy",
-			otherCR: "kind: GPUCluster",
-		},
-		{
-			name: "GPUCluster selectors missing from older release values",
-			values: `clusterPolicy: {deployCR: false}
-gpuCluster: {deployCR: true}
-driver: {nvidiaDriverCRD: {enabled: true}}
-`,
-			wantCR:  "kind: GPUCluster",
-			otherCR: "kind: ClusterPolicy",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator", "--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
-			cmd.Stdin = strings.NewReader(test.values)
-			output, err := cmd.CombinedOutput()
-			require.NoError(t, err, string(output))
-			require.Contains(t, string(output), test.wantCR)
-			require.NotContains(t, string(output), test.otherCR)
+%s
+`, !gpuClusterEnabled, gpuClusterEnabled, test.values)
+					cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+						"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
+					cmd.Stdin = strings.NewReader(values)
+					output, err := cmd.CombinedOutput()
+					require.NoError(t, err, string(output))
+
+					var exporter map[string]any
+					var csv *corev1.ConfigMap
+					for doc := range strings.SplitSeq(string(output), "\n---\n") {
+						var meta metav1.PartialObjectMetadata
+						require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
+						switch meta.Kind {
+						case "ClusterPolicy", "GPUCluster":
+							require.Equal(t, kind, meta.Kind)
+							require.Nil(t, exporter)
+							var resource struct {
+								Spec struct {
+									DCGMExporter map[string]any
+								}
+							}
+							require.NoError(t, yaml.Unmarshal([]byte(doc), &resource))
+							exporter = resource.Spec.DCGMExporter
+						case "ConfigMap":
+							if meta.Name != csvName {
+								continue
+							}
+							csv = &corev1.ConfigMap{}
+							require.NoError(t, yaml.Unmarshal([]byte(doc), csv))
+						}
+					}
+					require.Equal(t, true, exporter["enabled"])
+					require.Equal(t, "dcgm-exporter", exporter["image"])
+					for _, key := range []string{"config", "rbac", "enablePodLabels", "enablePodUID", "podLabelAllowlistRegex", "webConfig"} {
+						if want, present := test.want[key]; present {
+							require.Equal(t, want, exporter[key], key)
+						} else {
+							require.NotContains(t, exporter, key)
+						}
+					}
+					if test.wantCSV {
+						require.NotNil(t, csv)
+						require.Equal(t, "gpu-operator", csv.Namespace)
+						require.Equal(t, map[string]string{"dcgm-metrics.csv": csvData + "\n"}, csv.Data)
+					} else {
+						require.Nil(t, csv)
+					}
+				})
+			}
 		})
 	}
 }
 
-// TestExporterConfigValuesRenderBothSelectors checks that each API receives the config files
-// selected in Helm values, including keys that YAML could otherwise interpret as booleans.
-func TestExporterConfigValuesRenderBothSelectors(t *testing.T) {
+func TestExporterWebConfigRejectsPartialSelector(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
 	for kind, gpuClusterEnabled := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
 		t.Run(kind, func(t *testing.T) {
-			values := fmt.Sprintf(`
+			for selector, missing := range map[string]string{"name: web-v1": "key", "key: web-config.yaml": "name"} {
+				t.Run(missing, func(t *testing.T) {
+					values := fmt.Sprintf(`
 clusterPolicy: {deployCR: %t}
 gpuCluster: {deployCR: %t}
 driver: {nvidiaDriverCRD: {enabled: true}}
-dcgmExporter:
-  nativeConfig: {name: exporter-config, key: "true"}
-  webConfig: {name: exporter-web, key: "false"}
-`, !gpuClusterEnabled, gpuClusterEnabled)
-			template := "templates/clusterpolicy.yaml"
-			if gpuClusterEnabled {
-				template = "templates/gpucluster.yaml"
+dcgmExporter: {webConfig: {%s}}
+`, !gpuClusterEnabled, gpuClusterEnabled, selector)
+					cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+						"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
+					cmd.Stdin = strings.NewReader(values)
+					output, err := cmd.CombinedOutput()
+					require.Error(t, err)
+					require.Contains(t, string(output), "dcgmExporter.webConfig."+missing+" is required")
+				})
 			}
-
-			cmd := exec.Command("helm", // #nosec G204 -- the template is selected from two literals.
-				"template", "gpu-operator", ".", "--values", "-", "--show-only", template,
-				"--api-versions", "resource.k8s.io/v1/DeviceClass")
-			cmd.Stdin = strings.NewReader(values)
-			output, err := cmd.CombinedOutput()
-			require.NoError(t, err, string(output))
-
-			var resource struct {
-				Kind string
-				Spec struct {
-					DCGMExporter struct {
-						NativeConfig map[string]any
-						WebConfig    map[string]any
-					}
-				}
-			}
-			require.NoError(t, yaml.Unmarshal(output, &resource))
-			require.Equal(t, kind, resource.Kind)
-			require.Equal(t, map[string]any{"name": "exporter-config", "key": "true"}, resource.Spec.DCGMExporter.NativeConfig)
-			require.Equal(t, map[string]any{"name": "exporter-web", "key": "false"}, resource.Spec.DCGMExporter.WebConfig)
-		})
-	}
-}
-
-// TestExporterConfigValuesRejectPartialSelectors checks that Helm asks for both a resource name
-// and a key when either is set.
-func TestExporterConfigValuesRejectPartialSelectors(t *testing.T) {
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm binary not found in PATH")
-	}
-
-	for _, test := range []struct {
-		name   string
-		values string
-		want   string
-	}{
-		{
-			name: "ClusterPolicy native selector",
-			values: `clusterPolicy: {deployCR: true}
-gpuCluster: {deployCR: false}
-dcgmExporter: {nativeConfig: {name: config-v1}, webConfig: {}}
-`,
-			want: "dcgmExporter.nativeConfig.key is required",
-		},
-		{
-			name: "ClusterPolicy web selector",
-			values: `clusterPolicy: {deployCR: true}
-gpuCluster: {deployCR: false}
-dcgmExporter: {nativeConfig: {}, webConfig: {name: web-v1}}
-`,
-			want: "dcgmExporter.webConfig.key is required",
-		},
-		{
-			name: "GPUCluster native selector",
-			values: `clusterPolicy: {deployCR: false}
-gpuCluster: {deployCR: true}
-driver: {nvidiaDriverCRD: {enabled: true}}
-dcgmExporter: {nativeConfig: {name: config-v1}, webConfig: {}}
-`,
-			want: "dcgmExporter.nativeConfig.key is required",
-		},
-		{
-			name: "GPUCluster web selector",
-			values: `clusterPolicy: {deployCR: false}
-gpuCluster: {deployCR: true}
-driver: {nvidiaDriverCRD: {enabled: true}}
-dcgmExporter: {nativeConfig: {}, webConfig: {name: web-v1}}
-`,
-			want: "dcgmExporter.webConfig.key is required",
-		},
-		{
-			name: "ClusterPolicy web key without name",
-			values: `clusterPolicy: {deployCR: true}
-gpuCluster: {deployCR: false}
-dcgmExporter: {nativeConfig: {}, webConfig: {key: web-config.yaml}}
-`,
-			want: "dcgmExporter.webConfig.name is required",
-		},
-		{
-			name: "GPUCluster web key without name",
-			values: `clusterPolicy: {deployCR: false}
-gpuCluster: {deployCR: true}
-driver: {nvidiaDriverCRD: {enabled: true}}
-dcgmExporter: {nativeConfig: {}, webConfig: {key: web-config.yaml}}
-`,
-			want: "dcgmExporter.webConfig.name is required",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator", "--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
-			cmd.Stdin = strings.NewReader(test.values)
-			output, err := cmd.CombinedOutput()
-			require.Error(t, err)
-			require.Contains(t, string(output), test.want)
 		})
 	}
 }
