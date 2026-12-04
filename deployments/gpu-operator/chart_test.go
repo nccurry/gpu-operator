@@ -244,6 +244,8 @@ func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.Pod
 	return deployment, pdb
 }
 
+// TestDCGMExporterSecurityContextRenderedInBothCRs checks that Helm passes the container settings
+// to both Operator APIs.
 func TestDCGMExporterSecurityContextRenderedInBothCRs(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
@@ -421,6 +423,8 @@ operator:
 	}
 }
 
+// TestGPUClusterRollingUpdateLimitRendersAsString checks that numeric Helm values match the
+// GPUCluster field type.
 func TestGPUClusterRollingUpdateLimitRendersAsString(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")

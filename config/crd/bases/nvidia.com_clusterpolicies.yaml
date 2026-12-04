@@ -710,8 +710,8 @@ spec:
                     type: object
                   securityContext:
                     description: |-
-                      Optional: Set security options for the DCGM Exporter container. When unset, the
-                      existing privileged default is preserved.
+                      SecurityContext sets security options for this container. If set, it replaces
+                      the default settings. If omitted, the container runs in privileged mode.
                     properties:
                       allowPrivilegeEscalation:
                         description: |-

@@ -1460,6 +1460,8 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+// TestTransformDCGMExporterSecurityContext checks that user settings can replace the default
+// container security context.
 func TestTransformDCGMExporterSecurityContext(t *testing.T) {
 	privileged := true
 	allowPrivilegeEscalation := false

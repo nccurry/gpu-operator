@@ -216,6 +216,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	return renderData, nil
 }
 
+// dcgmExporterUpdateStrategy turns the GPUCluster rollout settings into the update strategy for
+// the exporter DaemonSet.
 func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.DaemonSetUpdateStrategy, error) {
 	if daemonsets.UpdateStrategy == "OnDelete" {
 		return appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType}, nil

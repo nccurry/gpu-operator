@@ -88,6 +88,8 @@ func TestImagePath(t *testing.T) {
 	})
 }
 
+// TestDCGMExporterSpecDeepCopySecurityContext checks that changing the copy leaves the original
+// container settings intact.
 func TestDCGMExporterSpecDeepCopySecurityContext(t *testing.T) {
 	runAsNonRoot := true
 	spec := &DCGMExporterSpec{SecurityContext: &corev1.SecurityContext{

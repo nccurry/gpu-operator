@@ -157,6 +157,7 @@ func ParseMaxUnavailable(value string) (intstr.IntOrString, error) {
 	if err != nil || count <= 0 || (percent && count > 100) {
 		return intstr.IntOrString{}, fmt.Errorf("maxUnavailable must be a positive count or a percentage from 1%% to 100%%, got %q", value)
 	}
+
 	if percent {
 		return intstr.FromString(strconv.FormatInt(count, 10) + "%"), nil
 	}

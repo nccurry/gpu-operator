@@ -154,6 +154,8 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.Equal(t, "admin-gpus", ctr.Resources.Claims[0].Name)
 }
 
+// TestDCGMExporterSecurityContext checks how GPUCluster applies settings to the exporter
+// container.
 func TestDCGMExporterSecurityContext(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	securityContext := &corev1.SecurityContext{
@@ -164,6 +166,7 @@ func TestDCGMExporterSecurityContext(t *testing.T) {
 		RunAsNonRoot:             new(true),
 		RunAsUser:                new(int64(65532)),
 	}
+
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{SecurityContext: securityContext})
 
 	objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -172,6 +175,8 @@ func TestDCGMExporterSecurityContext(t *testing.T) {
 	assert.Equal(t, securityContext, findDaemonSet(t, objects).Spec.Template.Spec.Containers[0].SecurityContext)
 }
 
+// TestDCGMExporterSharedDaemonsetSettings checks that GPUCluster applies Pod security and update
+// settings to the exporter.
 func TestDCGMExporterSharedDaemonsetSettings(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	resources := &nvidiav1.ResourceRequirements{
@@ -179,6 +184,7 @@ func TestDCGMExporterSharedDaemonsetSettings(t *testing.T) {
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 	}
 	fsGroup := int64(2000)
+
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Resources: resources})
 	cr.Spec.Daemonsets.PodSecurityContext = &corev1.PodSecurityContext{FSGroup: &fsGroup}
 	cr.Spec.Daemonsets.PriorityClassName = "exporter-priority"
@@ -189,6 +195,7 @@ func TestDCGMExporterSharedDaemonsetSettings(t *testing.T) {
 	require.NoError(t, err)
 
 	daemonset := findDaemonSet(t, objects)
+
 	podSpec := daemonset.Spec.Template.Spec
 	assert.Equal(t, appsv1.OnDeleteDaemonSetStrategyType, daemonset.Spec.UpdateStrategy.Type)
 	assert.Equal(t, &corev1.PodSecurityContext{FSGroup: &fsGroup}, podSpec.SecurityContext)
@@ -204,6 +211,8 @@ func TestDCGMExporterSharedDaemonsetSettings(t *testing.T) {
 	assert.Equal(t, "true", podSpec.NodeSelector["nvidia.com/gpu.deploy.dcgm-exporter-dra"])
 }
 
+// TestDCGMExporterRollingUpdateSettings checks how the GPUCluster exporter handles counts,
+// percentages, and invalid limits.
 func TestDCGMExporterRollingUpdateSettings(t *testing.T) {
 	testCases := map[string]struct {
 		maxUnavailable string

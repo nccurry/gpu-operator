@@ -55,6 +55,8 @@ func TestGetObjectHash(t *testing.T) {
 
 }
 
+// TestParseMaxUnavailable checks that valid rollout limits become Kubernetes counts or
+// percentages and invalid limits are rejected.
 func TestParseMaxUnavailable(t *testing.T) {
 	testCases := map[string]struct {
 		input string
