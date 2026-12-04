@@ -116,8 +116,8 @@ def validate_probe(probe, name, path):
         raise ValueError(f"chart {name} must use HTTP GET {path} on the named health port")
 
 
-def project(manifests, chart_version):
-    """Copy the ports and probes the Operator needs from the rendered chart."""
+def extract_deployment_defaults(manifests, chart_version):
+    """Validate the rendered chart and extract the exporter ports and probes."""
     objects = list(yaml.safe_load_all(manifests))
     daemonset = find_one(objects, "DaemonSet", "DaemonSet")
     service = find_one(objects, "Service", "metrics Service")
@@ -233,7 +233,7 @@ def main():
                     "1.31.0",
                 ]
             )
-            defaults = project(rendered, args.chart_version)
+            defaults = extract_deployment_defaults(rendered, args.chart_version)
 
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(defaults, indent=2, sort_keys=True) + "\n", encoding="utf-8")
