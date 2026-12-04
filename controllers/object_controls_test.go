@@ -2335,6 +2335,8 @@ func TestServiceMonitor(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterServiceMonitorSecureScrape checks that the ServiceMonitor uses HTTPS and passes
+// credentials by Secret reference.
 func TestDCGMExporterServiceMonitorSecureScrape(t *testing.T) {
 	const (
 		testNamespace      = "test-namespace"
@@ -2415,6 +2417,8 @@ func TestDCGMExporterServiceMonitorSecureScrape(t *testing.T) {
 	require.Equal(t, auth, endpoint.BasicAuth)
 }
 
+// TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet checks that a bad ConfigMap leaves
+// the running exporter in place.
 func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 	const operatorNamespace = "operator"
 	clusterPolicy := &gpuv1.ClusterPolicy{
@@ -2430,18 +2434,21 @@ func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 			},
 		},
 	}
+
 	previous := &appsv1.DaemonSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter", Namespace: operatorNamespace},
 		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "dcgm-exporter", Image: "previous-valid-image"}},
 		}}},
 	}
+
 	immutable := false
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "mutable-exporter-config", Namespace: operatorNamespace},
 		Immutable:  &immutable,
 		Data:       map[string]string{"exporter.yaml": "invalid native revision"},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
@@ -2472,10 +2479,13 @@ func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 	require.Equal(t, previous, retained)
 }
 
+// TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn checks when the Operator may grant
+// or remove permissions to read Pods.
 func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	const operatorNamespace = "operator"
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{PodUID: true})
 	require.NoError(t, err)
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: operatorNamespace},
@@ -2523,6 +2533,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 			},
 		}},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
@@ -2580,6 +2591,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 			require.Equal(t, gpuv1.Ready, state)
 		})
 	}
+
 	updatedRole := &rbacv1.ClusterRole{}
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), updatedRole))
 	require.Equal(t, role.Rules, updatedRole.Rules)
@@ -2623,6 +2635,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 			require.Equal(t, gpuv1.NotReady, state)
 		})
 	}
+
 	retainedRole = &rbacv1.ClusterRole{}
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), retainedRole))
 	retainedBinding = &rbacv1.ClusterRoleBinding{}
@@ -2641,16 +2654,20 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 
 }
 
+// TestPreProcessNativeExporterRejectsGlobalReservedAnnotation checks that a global Pod annotation
+// cannot take over the managed config key.
 func TestPreProcessNativeExporterRejectsGlobalReservedAnnotation(t *testing.T) {
 	const operatorNamespace = "operator"
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{})
 	require.NoError(t, err)
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config", Namespace: operatorNamespace},
 		Immutable:  &immutable,
 		Data:       map[string]string{"exporter.yaml": string(configBytes)},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()

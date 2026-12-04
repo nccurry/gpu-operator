@@ -326,6 +326,7 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	}, "the ConfigMap key is projected into its parent directory without subPath")
 }
 
+// TestDCGMExporterCollectorOverrides checks that GPUCluster keeps user collector settings and still mounts the custom CSV.
 func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	state := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
@@ -333,8 +334,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 		Args:          []string{"--collectors=/user/flags.csv"},
 		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
 	}
+
 	objects, err := state.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
+
 	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
 	assert.Equal(t, spec.Args, container.Args)
 	assert.Equal(t, "/user/env.csv", envMap(container.Env)["DCGM_EXPORTER_COLLECTORS"])
@@ -343,7 +346,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+// TestDCGMExporterLegacyPinRejectsWebConfig checks that the 4.10 web Secret option is rejected
+// with an older exporter image.
 func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
+
 	s := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
@@ -352,6 +358,9 @@ func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
 	_, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.ErrorContains(t, err, "require an exporter image tagged 4.10.0 or later")
 }
+
+// TestDCGMExporterNativeConfigAndWebSecretProjection checks the ConfigMap and Secret mounts on a
+// GPUCluster exporter.
 func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	webSelector := &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "123"},
@@ -383,13 +392,16 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap, secret).Build()
+
 	s := newTestDCGMExporterState(t, false)
 	s.client = k8sClient
 
 	objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
+
 	daemonSet := findDaemonSet(t, objs)
 	podSpec := daemonSet.Spec.Template.Spec
+
 	configVolume := findVolume(t, daemonSet, dcgmexporter.ConfigVolumeName)
 	require.NotNil(t, configVolume.ConfigMap)
 	assert.Equal(t, spec.NativeConfig.Name, configVolume.ConfigMap.Name)
@@ -415,6 +427,8 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	assert.Equal(t, 0, kindCounts(objs)["ConfigMap"], "native configuration must remain in the selected immutable ConfigMap")
 }
 
+// TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn checks that the GPUCluster exporter can
+// reach a loopback host engine only with host networking.
 func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{
 		HostEngine:  "localhost:5555",
@@ -431,6 +445,7 @@ func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
+
 	s := newTestDCGMExporterState(t, false)
 	s.client = k8sClient
 	spec := &nvidiav1.DCGMExporterSpec{
@@ -447,11 +462,14 @@ func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	spec.HostNetwork = new(true)
 	objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
+
 	daemonSet := findDaemonSet(t, objects)
 	assert.True(t, daemonSet.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, "127.0.0.1", daemonSet.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
 }
 
+// TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet checks that a bad config leaves the
+// existing GPUCluster DaemonSet in place.
 func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		NativeConfig: &corev1.ConfigMapKeySelector{
@@ -509,6 +527,8 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	assert.Equal(t, "/run/nvidia/dcgm-job-mapping", vol.HostPath.Path)
 }
 
+// TestDCGMExporterConfigAnnotationExcludesMetricsConfigMapSelection checks that selecting a
+// different ConfigMap does not change the generated file when the mounted path is the same.
 func TestDCGMExporterConfigAnnotationExcludesMetricsConfigMapSelection(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	firstCR := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -534,6 +554,8 @@ func TestDCGMExporterConfigAnnotationExcludesMetricsConfigMapSelection(t *testin
 		findVolume(t, secondDS, "metrics-config").ConfigMap.Name)
 }
 
+// TestDCGMExporterGeneratedConfigAnnotationDrivesRollout checks that changing exporter settings
+// changes the Pod template.
 func TestDCGMExporterGeneratedConfigAnnotationDrivesRollout(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	render := func(spec *nvidiav1.DCGMExporterSpec) string {
@@ -550,6 +572,8 @@ func TestDCGMExporterGeneratedConfigAnnotationDrivesRollout(t *testing.T) {
 	assert.NotEqual(t, first, changed, "a config change changes the Pod template annotation and triggers rollout")
 }
 
+// TestDCGMExporterDoesNotRenderCustomMetricsConfigMap checks that GPUCluster leaves the user's
+// collector ConfigMap outside its managed objects.
 func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
@@ -587,6 +611,8 @@ func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterRejectsReservedOrOversizedPodAnnotations checks that invalid Pod annotations
+// fail during rendering.
 func TestDCGMExporterRejectsReservedOrOversizedPodAnnotations(t *testing.T) {
 	for _, test := range []struct {
 		name        string
@@ -606,22 +632,30 @@ func TestDCGMExporterRejectsReservedOrOversizedPodAnnotations(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterKubernetesExpandedAddressPassesThrough checks that the exporter receives the
+// address argument unchanged.
 func TestDCGMExporterKubernetesExpandedAddressPassesThrough(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}})
+
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
+
 	ds := findDaemonSet(t, objs)
 	assert.Equal(t, []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}, ds.Spec.Template.Spec.Containers[0].Args)
 }
 
+// TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes checks that the probes use loopback
+// when the exporter uses host networking.
 func TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		Env: []nvidiav1.EnvVar{{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"}},
 	})
+
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
+
 	ds := findDaemonSet(t, objs)
 	assert.True(t, ds.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, corev1.DNSClusterFirstWithHostNet, ds.Spec.Template.Spec.DNSPolicy)
@@ -633,6 +667,8 @@ func TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes(t *testing.T) {
 	assert.Contains(t, exporterConfig(t, objs), fmt.Sprintf("listen_health: 127.0.0.1:%d", healthPort))
 }
 
+// TestDCGMExporterRejectsManagedConfigOverrides checks that 4.10 settings cannot bypass the
+// generated config and Service.
 func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
@@ -651,6 +687,7 @@ func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
 	}
 }
 
+// exporterConfig returns the generated config from the DaemonSet template for assertions.
 func exporterConfig(t *testing.T, objs []*unstructured.Unstructured) string {
 	t.Helper()
 	daemonSet := findByKind(objs, "DaemonSet")
@@ -690,6 +727,7 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-dra", sm.GetName())
 }
 
+// TestDCGMExporterServiceMonitorBasicAuthUsesHTTPS checks that credentials are sent over HTTPS.
 func TestDCGMExporterServiceMonitorBasicAuthUsesHTTPS(t *testing.T) {
 	s := newTestDCGMExporterState(t, true)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -868,6 +906,8 @@ func TestDCGMExporterServiceType(t *testing.T) {
 	assert.Equal(t, "Local", itpValue)
 }
 
+// TestDCGMExporterLegacyPin checks the old health checks, collector path, and DRA settings for a
+// 4.9 image.
 func TestDCGMExporterLegacyPin(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
@@ -875,10 +915,13 @@ func TestDCGMExporterLegacyPin(t *testing.T) {
 		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-metrics"},
 		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom/exporter.yaml"}},
 	}
+
 	objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
+
 	pod := findDaemonSet(t, objs).Spec.Template
 	ctr := pod.Spec.Containers[0]
+
 	for _, probe := range []*corev1.Probe{ctr.StartupProbe, ctr.LivenessProbe, ctr.ReadinessProbe} {
 		require.Equal(t, "/health", probe.HTTPGet.Path)
 		require.Equal(t, 9400, probe.HTTPGet.Port.IntValue())
@@ -887,6 +930,7 @@ func TestDCGMExporterLegacyPin(t *testing.T) {
 	require.Contains(t, ctr.Env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom/exporter.yaml"})
 	require.Contains(t, ctr.Env, corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: dcgmexporter.CustomMetricsFilePath})
 	require.Contains(t, ctr.Env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
+
 	for _, volume := range pod.Spec.Volumes {
 		require.NotEqual(t, dcgmexporter.ConfigVolumeName, volume.Name)
 	}

@@ -474,6 +474,8 @@ func isRBACEnabled(name string, config *gpuv1.ClusterPolicySpec) bool {
 	return gate(config)
 }
 
+// validateNativeDCGMExporterBeforeRBACMutation checks the new config before changing permissions
+// the current exporter may still need.
 func validateNativeDCGMExporterBeforeRBACMutation(n ClusterPolicyController) error {
 	image, err := gpuv1.ImagePath(&n.singleton.Spec.DCGMExporter)
 	if err != nil {
@@ -1858,11 +1860,15 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
+// clusterPolicyDCGMExporterConfigOptions checks user settings and works out how the Operator
+// should configure the exporter.
 func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) (dcgmexporter.ConfigOptions, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
 		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
+
+	// Helm writes the ClusterPolicy. The controller picks the config after it resolves the image.
 	options := dcgmexporter.ConfigOptionsFromSpec(&config.DCGMExporter, hostEngine, hostNetwork, false)
 	if !dedicatedHealth {
 		return options, dcgmexporter.ValidateLegacyConfig(&config.DCGMExporter)
@@ -1876,15 +1882,19 @@ func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hos
 	return options, nil
 }
 
+// resolveClusterPolicyDCGMExporterConfig validates the user's files or generates the file to
+// mount in the Pod.
 func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n ClusterPolicyController, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, *dcgmexporter.NativeConfigReference, *dcgmexporter.WebConfigReference, error) {
 	options, err := clusterPolicyDCGMExporterConfigOptions(config, config.DCGMExporter.IsHostNetworkEnabled(), dedicatedHealth)
 	if err != nil || !dedicatedHealth {
 		return nil, options, nil, nil, err
 	}
+
 	webConfig, err := dcgmexporter.ResolveWebConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.WebConfig)
 	if err != nil {
 		return nil, options, nil, nil, err
 	}
+
 	var nativeConfig *dcgmexporter.NativeConfigReference
 	if config.DCGMExporter.NativeConfig != nil {
 		nativeOptions := dcgmexporter.NativeConfigOptions{
@@ -1905,6 +1915,7 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 		}
 		return nil, options, nativeConfig, webConfig, nil
 	}
+
 	data, err := dcgmexporter.RenderConfig(options)
 	if err != nil {
 		return nil, options, nil, nil, err
@@ -2098,6 +2109,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	return dcgmexporter.SetConfigAnnotation(obj.Spec.Template.Annotations, exporterConfig, nativeConfig != nil)
 }
 
+// upsertPodVolume replaces a volume by name or adds it to the Pod.
 func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
 	for i := range podSpec.Volumes {
 		if podSpec.Volumes[i].Name == volume.Name {
@@ -2108,6 +2120,7 @@ func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
 	podSpec.Volumes = append(podSpec.Volumes, volume)
 }
 
+// upsertContainerVolumeMount replaces a mount by name or adds it to the container.
 func upsertContainerVolumeMount(container *corev1.Container, mount corev1.VolumeMount) {
 	for i := range container.VolumeMounts {
 		if container.VolumeMounts[i].Name == mount.Name {
@@ -5169,6 +5182,8 @@ func applyServiceMonitorCustomEdits(desiredState *gpuv1.ServiceMonitorConfig, cu
 	}
 }
 
+// applyDCGMExporterServiceMonitorCustomEdits applies the scrape settings and uses HTTPS when
+// Prometheus sends credentials.
 func applyDCGMExporterServiceMonitorCustomEdits(desiredState *gpuv1.DCGMExporterServiceMonitorConfig, currentState *promv1.ServiceMonitor) {
 	if desiredState == nil || currentState == nil {
 		return

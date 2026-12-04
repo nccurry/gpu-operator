@@ -1438,6 +1438,7 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterCollectorOverrides checks that ClusterPolicy keeps user collector settings and still mounts the custom CSV.
 func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{
 		DCGMExporter: gpuv1.DCGMExporterSpec{
@@ -1450,8 +1451,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 		},
 	}
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+
 	err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
 	require.NoError(t, err)
+
 	container := ds.Spec.Template.Spec.Containers[0]
 	require.Equal(t, spec.DCGMExporter.Args, container.Args)
 	require.Contains(t, container.Env, corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"})
@@ -1509,6 +1512,8 @@ func TestTransformDCGMExporterSecurityContext(t *testing.T) {
 	}
 }
 
+// TestTransformDCGMExporterLegacyPin checks that a 4.9 image keeps the old health checks and can
+// select its own config file.
 func TestTransformDCGMExporterLegacyPin(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{
 		DCGMExporter: gpuv1.DCGMExporterSpec{
@@ -1522,7 +1527,9 @@ func TestTransformDCGMExporterLegacyPin(t *testing.T) {
 		LivenessProbe:  &corev1.Probe{},
 		ReadinessProbe: &corev1.Probe{},
 	})
+
 	require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+
 	pod := ds.Spec.Template
 	ctr := pod.Spec.Containers[0]
 	for _, probe := range []*corev1.Probe{ctr.StartupProbe, ctr.LivenessProbe, ctr.ReadinessProbe} {
@@ -2176,6 +2183,8 @@ func TestTransformDCGMExporter(t *testing.T) {
 	}
 }
 
+// withGeneratedDCGMExporterConfig adds the expected file and Pod annotation to the existing
+// DaemonSet test fixtures.
 func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.DaemonSet, spec *gpuv1.ClusterPolicySpec) *appsv1.DaemonSet {
 	t.Helper()
 	expected = expected.DeepCopy()
@@ -2238,6 +2247,8 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 	return expected
 }
 
+// TestTransformDCGMExporter410Config checks the config file, mounts, and health checks for a 4.10
+// exporter.
 func TestTransformDCGMExporter410Config(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
@@ -2325,6 +2336,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 
 	configBytes := []byte(ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation])
 	assert.NotContains(t, ds.Spec.Template.Annotations, "nvidia.com/dcgm-exporter-config-hash")
+
 	var rendered map[string]any
 	require.NoError(t, yaml.Unmarshal(configBytes, &rendered))
 	assert.Equal(t, fmt.Sprintf("127.0.0.1:%d", healthPort), rendered["server"].(map[string]any)["listen_health"])
@@ -2336,6 +2348,8 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterServiceAssetUsesNamedMetricsTarget checks that the scrape Service follows the
+// named container port.
 func TestDCGMExporterServiceAssetUsesNamedMetricsTarget(t *testing.T) {
 	data, err := os.ReadFile("../assets/state-dcgm-exporter/0400_service.yaml")
 	require.NoError(t, err)
@@ -2347,6 +2361,8 @@ func TestDCGMExporterServiceAssetUsesNamedMetricsTarget(t *testing.T) {
 	assert.Equal(t, intstr.FromString(dcgmexporter.MetricsPortName), service.Spec.Ports[0].TargetPort)
 }
 
+// TestTransformDCGMExporter410RejectsUnsafeOverrides checks that user settings cannot replace the
+// managed config file or break the metrics Service.
 func TestTransformDCGMExporter410RejectsUnsafeOverrides(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
@@ -2386,6 +2402,8 @@ func TestTransformDCGMExporter410RejectsUnsafeOverrides(t *testing.T) {
 	})
 }
 
+// TestTransformDCGMExporter410PassesKubernetesExpandedAddressToExporter checks that the Operator
+// leaves address expansion to Kubernetes.
 func TestTransformDCGMExporter410PassesKubernetesExpandedAddressToExporter(t *testing.T) {
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
@@ -2394,10 +2412,13 @@ func TestTransformDCGMExporter410PassesKubernetesExpandedAddressToExporter(t *te
 		Version:    "4.10.0",
 		Args:       []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"},
 	}}
+
 	require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
 	assert.Equal(t, []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}, ds.Spec.Template.Spec.Containers[0].Args)
 }
 
+// TestTransformDCGMExporter410RejectsReservedOrOversizedAnnotations checks that invalid
+// annotations are rejected before the config file is mounted.
 func TestTransformDCGMExporter410RejectsReservedOrOversizedAnnotations(t *testing.T) {
 	for _, test := range []struct {
 		name        string
@@ -2422,6 +2443,8 @@ func TestTransformDCGMExporter410RejectsReservedOrOversizedAnnotations(t *testin
 	}
 }
 
+// TestPreProcessDCGMExporterDaemonSetGlobalAnnotations checks the annotation limits and
+// precedence after all Pod settings are applied.
 func TestPreProcessDCGMExporterDaemonSetGlobalAnnotations(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -2465,6 +2488,7 @@ func TestPreProcessDCGMExporterDaemonSetGlobalAnnotations(t *testing.T) {
 	}
 }
 
+// findVolume locates a named volume so tests can check its source.
 func findVolume(t *testing.T, volumes []corev1.Volume, name string) *corev1.Volume {
 	t.Helper()
 	for i := range volumes {
@@ -2476,6 +2500,7 @@ func findVolume(t *testing.T, volumes []corev1.Volume, name string) *corev1.Volu
 	return nil
 }
 
+// findVolumeMount locates a named mount so tests can check its path and permissions.
 func findVolumeMount(t *testing.T, mounts []corev1.VolumeMount, name string) corev1.VolumeMount {
 	t.Helper()
 	for _, mount := range mounts {
@@ -2487,14 +2512,20 @@ func findVolumeMount(t *testing.T, mounts []corev1.VolumeMount, name string) cor
 	return corev1.VolumeMount{}
 }
 
+// TestTransformDCGMExporterLegacyPinRejectsNativeConfig checks that an old exporter cannot select
+// the Operator's 4.10 config mount.
 func TestTransformDCGMExporterLegacyPinRejectsNativeConfig(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
 		NativeConfig: &corev1.ConfigMapKeySelector{},
 	}}
+
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 	require.ErrorContains(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{}), "require an exporter image tagged 4.10.0 or later")
 }
+
+// TestTransformDCGMExporterNativeConfigAndWebConfig checks that ClusterPolicy mounts the chosen
+// config and web Secret together.
 func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	spec := gpuv1.DCGMExporterSpec{
 		Repository:   "nvcr.io/nvidia/cloud-native",
@@ -2512,12 +2543,14 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	}
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptionsFromSpec(&spec, "", false, false))
 	require.NoError(t, err)
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: spec.NativeConfig.Name, Namespace: "operator"},
 		Immutable:  &immutable,
 		Data:       map[string]string{spec.NativeConfig.Key: string(configBytes)},
 	}
+
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: spec.WebConfig.Name, Namespace: "operator"},
 		Data: map[string][]byte{
@@ -2526,6 +2559,7 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 			"tls.key":          []byte("private key"),
 		},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap, secret).Build()
@@ -2590,15 +2624,19 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	})
 }
 
+// TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn checks that a native loopback
+// host engine requires an explicit host networking choice.
 func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{HostEngine: "localhost:5555", HostNetwork: true})
 	require.NoError(t, err)
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "loopback-config", Namespace: "operator"},
 		Immutable:  &immutable,
 		Data:       map[string]string{"exporter.yaml": string(configBytes)},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
@@ -2633,6 +2671,7 @@ func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.
 
 	spec.DCGMExporter.HostNetwork = newBoolPtr(true)
 	withOptIn := newDaemonSet()
+
 	require.NoError(t, TransformDCGMExporter(withOptIn, spec, controller))
 	assert.True(t, withOptIn.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, "127.0.0.1", withOptIn.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
