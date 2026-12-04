@@ -127,6 +127,7 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 	return client.IgnoreNotFound(err)
 }
 
+// buildDCGMExporterRenderData resolves exporter settings and supplies the values its manifests need.
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string, warnings *dcgmexporter.WarningLog) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
