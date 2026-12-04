@@ -53,8 +53,10 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	}
 
 	options := ConfigOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
-	options.MetricsConfigName = csvName
-	if csvName != "" {
+	if csvName != nil {
+		options.MetricsConfigName = *csvName
+	}
+	if options.MetricsConfigName != "" {
 		options.MetricsFilePath = CustomMetricsFilePath
 	}
 	readPods := dra || spec.RBAC != nil && spec.RBAC.ReadPods
@@ -69,8 +71,8 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 		return resolved, nil
 	}
 
-	if csvName != "" {
-		if err := validateMetricsConfigMap(ctx, reader, namespace, csvName, metricsConfigKey, true); err != nil {
+	if options.MetricsConfigName != "" {
+		if err := validateMetricsConfigMap(ctx, reader, namespace, options.MetricsConfigName, metricsConfigKey, true); err != nil {
 			return ResolvedConfig{}, err
 		}
 	}
@@ -133,7 +135,7 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	if !slices.ContainsFunc(resolved.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == ConfigFileEnvName }) {
 		resolved.Env = append(resolved.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
 	}
-	resolved.Warnings = append(resolved.Warnings, deprecatedSettings(spec, options)...)
+	resolved.Warnings = append(resolved.Warnings, deprecatedSettings(spec, csvName != nil)...)
 	return resolved, nil
 }
 

@@ -18,7 +18,9 @@ package gpuoperator
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,6 +28,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -385,6 +388,31 @@ operator:
 		t.Run(name, func(t *testing.T) {
 			deployment, pdb := renderChart(t, tc.values)
 			tc.check(t, deployment, pdb)
+		})
+	}
+}
+
+// TestExporterConfigPreservesNestedKeys checks that the packaged CRDs keep exporter YAML.
+func TestExporterConfigPreservesNestedKeys(t *testing.T) {
+	for _, name := range []string{"nvidia.com_clusterpolicies.yaml", "nvidia.com_gpuclusters.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("crds", name))
+			require.NoError(t, err)
+
+			var crd apiextensionsv1.CustomResourceDefinition
+			require.NoError(t, yaml.Unmarshal(data, &crd))
+			require.NotEmpty(t, crd.Spec.Versions)
+
+			for _, version := range crd.Spec.Versions {
+				spec := version.Schema.OpenAPIV3Schema.Properties["spec"]
+				exporter := spec.Properties["dcgmExporter"]
+				config := exporter.Properties["config"]
+
+				require.Equal(t, "object", config.Type)
+				require.NotNil(t, config.XPreserveUnknownFields)
+				require.True(t, *config.XPreserveUnknownFields)
+				require.NotContains(t, exporter.Properties, "nativeConfig")
+			}
 		})
 	}
 }

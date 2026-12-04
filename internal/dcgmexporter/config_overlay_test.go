@@ -257,7 +257,7 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"--address=:9400", "--collect-interval=2000", "--remote-hostengine-info=remote.example:5555"}, resolved.Args)
 	assert.Equal(t, append(append([]gpuv1.EnvVar{}, spec.Env[2:]...), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath}), resolved.Env)
-	assert.Len(t, resolved.Warnings, 8)
+	assert.Len(t, resolved.Warnings, 7)
 
 	spec.Args = []string{"-f", DefaultMetricsFilePath}
 	spec.Env = []gpuv1.EnvVar{{Name: configMapDataEnvName, Value: "operator:old-counters"}}
@@ -277,7 +277,17 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resolved.ConfigMapData)
 	assert.Empty(t, resolved.Args)
-	assert.Len(t, resolved.Warnings, 2)
+	assert.Len(t, resolved.Warnings, 3)
+}
+
+// TestExplicitEmptyLegacyCSVWarns verifies that an empty selector warns without creating a mount.
+func TestExplicitEmptyLegacyCSVWarns(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "name: ''")}
+
+	resolved, err := ResolveExporterConfig(t.Context(), nil, "gpu-operator", "dcgm-exporter:4.10.0", spec, "", false)
+	require.NoError(t, err)
+	assert.Equal(t, []ConfigWarning{{Field: configField + ".name", Replacement: "dcgmExporter.config.metrics"}}, resolved.Warnings)
+	assert.Empty(t, resolved.Options.MetricsConfigName)
 }
 
 // TestExporterWarningLog checks explicit deprecated values are logged once per generation.
@@ -398,7 +408,11 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, resolved.ReadPods)
 			assert.Equal(t, []string{"--kubernetes-enable-pod-uid=true"}, resolved.Args)
-			require.Len(t, resolved.Warnings, 1)
+			if image == currentExporterImage {
+				require.Len(t, resolved.Warnings, 2)
+			} else {
+				require.Len(t, resolved.Warnings, 1)
+			}
 		})
 	}
 

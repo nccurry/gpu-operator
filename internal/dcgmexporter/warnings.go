@@ -63,14 +63,14 @@ func (w *WarningLog) Log(log logr.Logger, owner metav1.Object, warnings []Config
 }
 
 // deprecatedSettings identifies legacy fields supplied for a modern exporter.
-func deprecatedSettings(spec *gpuv1.DCGMExporterSpec, options ConfigOptions) []ConfigWarning {
+func deprecatedSettings(spec *gpuv1.DCGMExporterSpec, csvNameSpecified bool) []ConfigWarning {
 	var warnings []ConfigWarning
 	for _, field := range []struct {
 		name        string
 		explicit    bool
 		replacement string
 	}{
-		{"dcgmExporter.config.name", options.MetricsConfigName != "", "dcgmExporter.config.metrics"},
+		{"dcgmExporter.config.name", csvNameSpecified, "dcgmExporter.config.metrics"},
 		{"dcgmExporter.enablePodUID", spec.EnablePodUID != nil, "dcgmExporter.config.sources.kubernetes.pod_uid"},
 		{"dcgmExporter.enablePodLabels", spec.EnablePodLabels != nil, "dcgmExporter.config.sources.kubernetes.pod_labels.enabled"},
 		{"dcgmExporter.podLabelAllowlistRegex", spec.PodLabelAllowlistRegex != nil, "dcgmExporter.config.sources.kubernetes.pod_labels.allow"},

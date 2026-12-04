@@ -58,6 +58,12 @@ The default PCIe throughput metrics are now `DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECO
 
 ### Configure exporter 4.10 and later
 
+Upgrade the ClusterPolicy and GPUCluster CRDs before applying the new fields
+to an existing installation. The default Helm pre-upgrade hook updates both
+schemas. Follow the chart's `--disable-openapi-validation` guidance for that
+upgrade. If the hook is disabled or you apply a CR directly, install the
+matching CRDs first so the API server retains nested exporter settings.
+
 Put exporter YAML under `dcgmExporter.config` in Helm values or `spec.dcgmExporter.config` in either ClusterPolicy or GPUCluster. For example, set the exporter log format and level with these Helm values.
 
 ```yaml
@@ -124,9 +130,18 @@ The Operator owns the file selector, version 2 format, the single Prometheus end
 - For HPC jobs, enable `dcgmExporter.hpcJobMapping` and set its directory to have the Operator mount the host directory. The Operator supplies the corresponding exporter mapping path.
 - A separate Operator-managed DCGM host engine uses `nvidia-dcgm:5555` for ClusterPolicy or `nvidia-dcgm-dra:5555` for GPUCluster. Set `dcgmExporter.hostNetwork: true` for a loopback host engine, including when a Kubernetes-expanded host engine argument resolves to loopback.
 
-The Operator rejects invalid or missing configuration sources and requests for unavailable mounts or permissions before changing the exporter workload or its access grants.
+Before changing the exporter workload or its access grants, the Operator
+checks the source mapping, referenced resources, and settings that need
+Operator-managed wiring. Exporter 4.10 and later preflight selected CSV
+ConfigMaps in the Operator namespace. Legacy images retain the previous
+mount behavior. The selected exporter validates its own schema and web
+policy. Run the exporter's `config validate` command on the effective YAML
+to check exporter settings before rollout.
 
-Legacy `config.name` still selects a ConfigMap with a `dcgm-metrics.csv` key. In Helm values, `config.create` and `config.data` can still create that ConfigMap. Helm creates the ConfigMap and passes its name to the custom resource. The Operator mounts the CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`. Update any explicit collector option still using the former `/etc/dcgm-exporter/dcgm-metrics.csv` path. The legacy CSV settings can be used with unrelated v2 settings, such as log options. If the v2 YAML selects a different metrics source, the Operator warns and keeps the mounted CSV. To switch to an inline list, remove the CSV selection and set `metrics[0].fields`.
+Legacy `config.name` still selects a ConfigMap with a `dcgm-metrics.csv` key. In Helm values, `config.create` and `config.data` can still create that ConfigMap. Helm creates the ConfigMap and passes its name to the custom resource. The Operator mounts the CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`. Update any explicit collector option still using the former `/etc/dcgm-exporter/dcgm-metrics.csv` path. The legacy CSV settings can be used with unrelated v2 settings, such as log options. If the v2 YAML selects a different metrics source, the Operator warns and keeps the mounted CSV. To switch to inline fields, remove the legacy CSV keys and clear any
+`--collectors`, `-f`, or `DCGM_EXPORTER_COLLECTORS` overrides. Clear any
+`--configmap-data`, `-m`, or `DCGM_EXPORTER_CONFIGMAP_DATA` source override
+as well, then set `metrics[0].fields`.
 
 The legacy fields `enablePodUID`, `enablePodLabels`, and `podLabelAllowlistRegex` retain their behavior. Enabling Pod UID or labels continues to grant the required Pod access. For exporter 4.10 and later, explicitly using legacy CSV or Pod metadata settings produces a deprecation warning. For new v2 configurations, use `sources.kubernetes.pod_uid`, `sources.kubernetes.pod_labels.enabled`, and `sources.kubernetes.pod_labels.allow`, with the ClusterPolicy RBAC opt-in when needed.
 

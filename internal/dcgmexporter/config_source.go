@@ -43,20 +43,20 @@ const (
 )
 
 // splitConfig separates Operator selectors from exporter options.
-func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, string, error) {
+func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, *string, error) {
 	if spec.Config == nil {
-		return nil, nil, "", nil
+		return nil, nil, nil, nil
 	}
 
 	overlay, err := decodeConfigObject(spec.Config.Raw)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("%s must be a YAML mapping", configField)
+		return nil, nil, nil, fmt.Errorf("%s must be a YAML mapping", configField)
 	}
 
 	csvName, exists := overlay["name"]
 	name, ok := csvName.(string)
 	if exists && (!ok || name != "" && len(validation.IsDNS1123Subdomain(name)) != 0) {
-		return nil, nil, "", fmt.Errorf("%s.name must be a valid ConfigMap name", configField)
+		return nil, nil, nil, fmt.Errorf("%s.name must be a valid ConfigMap name", configField)
 	}
 
 	selector, hasSelector := overlay["configMap"]
@@ -67,14 +67,17 @@ func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, string, err
 
 	if hasSelector {
 		if len(overlay) != 0 {
-			return nil, nil, "", fmt.Errorf("%s must use either direct exporter options or configMap", configField)
+			return nil, nil, nil, fmt.Errorf("%s must use either direct exporter options or configMap", configField)
 		}
 		if selector == nil {
-			return nil, nil, "", fmt.Errorf("%s.configMap must contain a name and key", configField)
+			return nil, nil, nil, fmt.Errorf("%s.configMap must contain a name and key", configField)
 		}
 	}
 
-	return overlay, selector, name, nil
+	if exists {
+		return overlay, selector, &name, nil
+	}
+	return overlay, selector, nil, nil
 }
 
 // readConfigOverlay reads a pinned revision from the Operator namespace.

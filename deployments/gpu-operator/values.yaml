@@ -383,6 +383,7 @@ dcgmExporter:
     #   action: replace
     # Set tlsConfig to make Prometheus use HTTPS and verify the exporter certificate.
     # tlsConfig:
+    #   serverName: nvidia-dcgm-exporter.gpu-operator.svc
     #   ca:
     #     secret:
     #       name: dcgm-exporter-ca
