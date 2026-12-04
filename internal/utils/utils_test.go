@@ -60,8 +60,9 @@ func TestParseMaxUnavailable(t *testing.T) {
 		input string
 		want  intstr.IntOrString
 	}{
-		"integer":    {input: "3", want: intstr.FromInt32(3)},
-		"percentage": {input: "25%", want: intstr.FromString("25%")},
+		"integer":                  {input: "3", want: intstr.FromInt32(3)},
+		"percentage":               {input: "25%", want: intstr.FromString("25%")},
+		"canonicalizes percentage": {input: "+5%", want: intstr.FromString("5%")},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
