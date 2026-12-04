@@ -2175,14 +2175,12 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	options, err := clusterPolicyDCGMExporterConfigOptions(spec, spec.DCGMExporter.IsHostNetworkEnabled(), true)
-	require.NoError(t, err)
-	config, err := dcgmexporter.RenderConfig(options)
+	resolved, err := resolveClusterPolicyExporter("dcgm-exporter:4.10.0", spec)
 	require.NoError(t, err)
 	if expected.Spec.Template.Annotations == nil {
 		expected.Spec.Template.Annotations = make(map[string]string)
 	}
-	expected.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(config)
+	expected.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
 	expected.Spec.Template.Spec.Volumes = append(expected.Spec.Template.Spec.Volumes, corev1.Volume{
 		Name: dcgmexporter.ConfigVolumeName,
 		VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
@@ -2194,7 +2192,7 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 			}},
 		}},
 	})
-	require.NoError(t, dcgmexporter.ApplyDeploymentDefaults(container, expected.Spec.Template.Spec.HostNetwork))
+	resolved.ApplyContainerDefaults(container)
 	return expected
 }
 

@@ -252,6 +252,18 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	return options
 }
 
+// NativeConfigOptions returns the checks needed to match a user's config to its Pod.
+func (options ConfigOptions) NativeConfigOptions() NativeConfigOptions {
+	return NativeConfigOptions{
+		HostNetwork:          options.HostNetwork,
+		RequireHostEngine:    options.HostEngine != "",
+		DRA:                  options.DRA,
+		CustomMetricsEnabled: options.MetricsFilePath == CustomMetricsFilePath,
+		HPCJobMappingDir:     options.HPCJobMappingDir,
+		WebConfigFilePath:    options.WebConfigFilePath,
+	}
+}
+
 // PodUIDEnabled returns whether the effective exporter settings enable pod UID enrichment.
 // Command-line flags take precedence over environment variables, which take
 // precedence over the typed Operator field.
