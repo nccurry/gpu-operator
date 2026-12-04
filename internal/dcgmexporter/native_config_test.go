@@ -338,15 +338,6 @@ func TestValidateNativeConfig(t *testing.T) {
 			if strings.Contains(test.name, "Kubernetes source") {
 				assert.True(t, features.KubernetesAPI)
 			}
-			if strings.Contains(test.name, "loopback hostengine works") {
-				assert.True(t, features.HostNetwork)
-			}
-			if strings.Contains(test.name, "DRA source with") {
-				assert.True(t, features.DRA)
-			}
-			if strings.Contains(test.name, "HPC source with") {
-				assert.Equal(t, "/var/lib/jobs", features.HPCJobMappingDir)
-			}
 		})
 	}
 }
@@ -366,11 +357,21 @@ func TestValidateNativeConfigAcceptsSharedDRAConfiguration(t *testing.T) {
 		HPCJobMappingDir:  "/var/lib/jobs",
 	})
 	require.NoError(t, err)
-	assert.True(t, features.DRA)
 	assert.True(t, features.KubernetesAPI)
-	assert.Equal(t, "/var/lib/jobs", features.HPCJobMappingDir)
 }
 
 func replaceOnce(value, old, replacement string) string {
 	return strings.Replace(value, old, replacement, 1)
+}
+
+func TestNativeConfigRequiresRemoteHostEngineWhenStandaloneEnabled(t *testing.T) {
+	config, err := RenderConfig(ConfigOptions{})
+	require.NoError(t, err)
+	_, err = ValidateNativeConfig(config, NativeConfigOptions{RequireHostEngine: true})
+	require.ErrorContains(t, err, "must select a DCGM host engine when standalone DCGM is enabled")
+
+	config, err = RenderConfig(ConfigOptions{HostEngine: "nvidia-dcgm:5555"})
+	require.NoError(t, err)
+	_, err = ValidateNativeConfig(config, NativeConfigOptions{RequireHostEngine: true})
+	require.NoError(t, err)
 }

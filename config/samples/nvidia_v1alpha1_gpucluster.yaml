@@ -80,11 +80,11 @@ spec:
       #   password:
       #     name: dcgm-exporter-prometheus-auth
       #     key: password
-    # nativeConfig references a complete v2 file in an immutable ConfigMap in this namespace.
+    # nativeConfig references a complete v2 file in an immutable ConfigMap in the GPU Operator namespace.
     # nativeConfig:
     #   name: dcgm-exporter-config-v2-1
     #   key: dcgm-exporter.yaml
-    # webConfig references the exporter web config and cert/key files in a Secret in this namespace.
+    # webConfig references the exporter web config and cert/key files in a Secret in the GPU Operator namespace.
     # webConfig:
     #   name: dcgm-exporter-web-config-v1
     #   key: web-config.yaml

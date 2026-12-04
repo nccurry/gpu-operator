@@ -2165,9 +2165,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
+			input := tc.ds.DaemonSet.DeepCopy()
 			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
 			require.NoError(t, err)
-			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, tc.ds.DaemonSet, tc.cpSpec)
+			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, input, tc.cpSpec)
 			require.EqualValues(t, expected, tc.ds.DaemonSet)
 		})
 	}
@@ -2212,7 +2213,9 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	config, _, err := renderClusterPolicyDCGMExporterConfig(spec, spec.DCGMExporter.IsHostNetworkEnabled(), true)
+	options, err := clusterPolicyDCGMExporterConfigOptions(spec, spec.DCGMExporter.IsHostNetworkEnabled(), true)
+	require.NoError(t, err)
+	config, err := dcgmexporter.RenderConfig(options)
 	require.NoError(t, err)
 	if expected.Spec.Template.Annotations == nil {
 		expected.Spec.Template.Annotations = make(map[string]string)
@@ -2236,7 +2239,9 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 func TestTransformDCGMExporter410Config(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
-	healthPort, err := dcgmexporter.DefaultHealthPort()
+	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	require.NoError(t, err)
+	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
 	require.NoError(t, err)
 	container := corev1.Container{
 		Name: "dcgm-exporter",
@@ -2318,10 +2323,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-config", metricsConfigVolume.ConfigMap.Name)
 	assert.Equal(t, "/run/nvidia/dcgm-job-mapping", findVolumeMount(t, main.VolumeMounts, "hpc-job-mapping").MountPath)
 
-	configBytes, options, err := renderClusterPolicyDCGMExporterConfig(spec, false, true)
-	require.NoError(t, err)
-	assert.Equal(t, dcgmexporter.CustomMetricsFilePath, options.MetricsFilePath)
-	assert.Equal(t, string(configBytes), ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation])
+	configBytes := []byte(ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation])
 	assert.NotContains(t, ds.Spec.Template.Annotations, "nvidia.com/dcgm-exporter-config-hash")
 	var rendered map[string]any
 	require.NoError(t, yaml.Unmarshal(configBytes, &rendered))
@@ -2541,7 +2543,7 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 		Name: "dcgm-exporter",
 		Env:  []corev1.EnvVar{{Name: "CUSTOM_SETTING", Value: "kept"}},
 	}).DaemonSet
-	clusterPolicySpec := &gpuv1.ClusterPolicySpec{DCGMExporter: spec}
+	clusterPolicySpec := &gpuv1.ClusterPolicySpec{DCGMExporter: spec, DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)}}
 
 	require.NoError(t, TransformDCGMExporter(daemonSet, clusterPolicySpec, controller))
 

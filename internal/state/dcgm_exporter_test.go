@@ -345,13 +345,13 @@ func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
 }
 func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	webSelector := &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-web-v1"},
+		LocalObjectReference: corev1.LocalObjectReference{Name: "123"},
 		Key:                  "web-config.yaml",
 	}
 	spec := &nvidiav1.DCGMExporterSpec{
 		NativeConfig: &corev1.ConfigMapKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-config-v1"},
-			Key:                  "custom-exporter.yaml",
+			Key:                  "true",
 		},
 		WebConfig: webSelector,
 	}
@@ -541,7 +541,7 @@ func TestDCGMExporterGeneratedConfigAnnotationDrivesRollout(t *testing.T) {
 	assert.NotEqual(t, first, changed, "a config change changes the Pod template annotation and triggers rollout")
 }
 
-func TestDCGMExporterConfigMapNameCollisionSurvivesEnabledAndDisabledModes(t *testing.T) {
+func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
@@ -617,7 +617,9 @@ func TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes(t *testing.T) {
 	assert.True(t, ds.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, corev1.DNSClusterFirstWithHostNet, ds.Spec.Template.Spec.DNSPolicy)
 	assert.Equal(t, "127.0.0.1", ds.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
-	healthPort, err := dcgmexporter.DefaultHealthPort()
+	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	require.NoError(t, err)
+	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
 	require.NoError(t, err)
 	assert.Contains(t, exporterConfig(t, objs), fmt.Sprintf("listen_health: 127.0.0.1:%d", healthPort))
 }
@@ -827,7 +829,11 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 				podAnnotations := findDaemonSet(t, objs).Spec.Template.Annotations
 				require.NotEmpty(t, podAnnotations[dcgmexporter.ConfigAnnotation])
 				delete(podAnnotations, dcgmexporter.ConfigAnnotation)
-				assert.Equal(t, tc.annotations, podAnnotations)
+				assert.Len(t, podAnnotations, len(tc.annotations))
+				for key, value := range tc.annotations {
+					assert.Contains(t, podAnnotations, key)
+					assert.Equal(t, value, podAnnotations[key])
+				}
 			}
 		})
 	}

@@ -2421,7 +2421,8 @@ func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
 		Spec: gpuv1.ClusterPolicySpec{
 			DCGMExporter: gpuv1.DCGMExporterSpec{
-				Enabled: new(true),
+				Enabled:    new(true),
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
 				NativeConfig: &corev1.ConfigMapKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: "mutable-exporter-config"},
 					Key:                  "exporter.yaml",
@@ -2514,7 +2515,8 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	existingBinding := binding.DeepCopy()
 	clusterPolicy := &gpuv1.ClusterPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
-		Spec: gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
+		Spec: gpuv1.ClusterPolicySpec{DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)}, DCGMExporter: gpuv1.DCGMExporterSpec{
+			Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
 			NativeConfig: &corev1.ConfigMapKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: configMap.Name},
 				Key:                  "exporter.yaml",
@@ -2628,6 +2630,16 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.Equal(t, updatedRole.Rules, retainedRole.Rules)
 	require.Equal(t, updatedBinding.RoleRef, retainedBinding.RoleRef)
 	require.Equal(t, updatedBinding.Subjects, retainedBinding.Subjects)
+	clusterPolicy.Spec.DCGMExporter.NativeConfig = nil
+	clusterPolicy.Spec.DCGMExporter.EnablePodUID = nil
+	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{dcgmexporter.ConfigAnnotation: "reserved"}
+	_, err = ClusterRole(controller)
+	require.ErrorContains(t, err, "reserved")
+	_, err = ClusterRoleBinding(controller)
+	require.ErrorContains(t, err, "reserved")
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), &rbacv1.ClusterRole{}))
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), &rbacv1.ClusterRoleBinding{}))
+
 }
 
 func TestPreProcessNativeExporterRejectsGlobalReservedAnnotation(t *testing.T) {

@@ -153,7 +153,7 @@ func serviceAddress(address string, metricsPort int32) bool {
 	if err != nil || portNumber < 1 || portNumber > 65535 || portNumber != int(metricsPort) {
 		return false
 	}
-	return host == "" || host == "0.0.0.0" || host == "::"
+	return wildcardHost(host)
 }
 
 func serviceAddressOverride(address string, allowKubernetesExpansion bool, metricsPort int32) bool {
@@ -169,7 +169,7 @@ func serviceAddressOverride(address string, allowKubernetesExpansion bool, metri
 		return len(matches) == 1 && matches[0][0] == 0 && matches[0][1] == len(address)
 	}
 
-	hostAllowed := host == "" || host == "0.0.0.0" || host == "::" || kubernetesEnvExpansion.MatchString(host)
+	hostAllowed := wildcardHost(host) || kubernetesEnvExpansion.MatchString(host)
 	if !hostAllowed {
 		return false
 	}
@@ -178,4 +178,8 @@ func serviceAddressOverride(address string, allowKubernetesExpansion bool, metri
 	}
 	portNumber, err := strconv.Atoi(port)
 	return err == nil && portNumber == int(metricsPort)
+}
+
+func wildcardHost(host string) bool {
+	return host == "" || net.ParseIP(host).IsUnspecified()
 }

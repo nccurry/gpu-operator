@@ -35,6 +35,7 @@ import (
 // NativeConfigOptions describes Operator-managed facilities available to a native config.
 type NativeConfigOptions struct {
 	HostNetwork       bool
+	RequireHostEngine bool
 	DRA               bool
 	MetricsConfigName string
 	HPCJobMappingDir  string
@@ -43,10 +44,7 @@ type NativeConfigOptions struct {
 
 // NativeConfigFeatures describes workload facilities requested by a native config.
 type NativeConfigFeatures struct {
-	HostNetwork      bool
-	KubernetesAPI    bool
-	DRA              bool
-	HPCJobMappingDir string
+	KubernetesAPI bool
 }
 
 // NativeConfigReference contains the validated immutable ConfigMap revision and its Pod volume source.
@@ -168,20 +166,24 @@ func WebConfigFilePathForKey(key string) string {
 // ValidateNativeConfig checks only settings that must match Operator-owned resources.
 // The pinned exporter remains responsible for validating its complete config schema.
 func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfigFeatures, error) {
-	features := NativeConfigFeatures{HostNetwork: options.HostNetwork}
+	var features NativeConfigFeatures
 	var config map[string]any
 	if err := yaml.Unmarshal(data, &config); err != nil || len(config) == 0 {
 		return features, fmt.Errorf("dcgmExporter.nativeConfig must contain a YAML mapping")
 	}
-	if !isVersionTwo(config["version"]) {
+	if version, _ := config["version"].(float64); version != 2 {
 		return features, fmt.Errorf("dcgmExporter.nativeConfig.version must be 2")
 	}
 
-	metricsPort, err := DefaultMetricsPort()
+	defaults, err := DefaultDeploymentDefaults()
 	if err != nil {
 		return features, err
 	}
-	healthPort, err := DefaultHealthPort()
+	metricsPort, err := defaults.Port(MetricsPortName)
+	if err != nil {
+		return features, err
+	}
+	healthPort, err := defaults.Port(HealthPortName)
 	if err != nil {
 		return features, err
 	}
@@ -201,7 +203,11 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 		return features, fmt.Errorf("dcgmExporter.nativeConfig.server.web_config_file requires dcgmExporter.webConfig")
 	}
 
-	if nativeConfigUsesLoopbackHostEngine(config) && !options.HostNetwork {
+	hostEngine, _ := nestedMap(nestedMap(config, "sources"), "dcgm")["hostengine"].(string)
+	if options.RequireHostEngine && strings.TrimSpace(hostEngine) == "" {
+		return features, fmt.Errorf("dcgmExporter.nativeConfig.sources.dcgm.hostengine must select a DCGM host engine when standalone DCGM is enabled")
+	}
+	if isLoopbackHostEngine(hostEngine) && !options.HostNetwork {
 		return features, fmt.Errorf("dcgmExporter.nativeConfig uses a loopback hostengine; set dcgmExporter.hostNetwork=true to enable host networking")
 	}
 	healthListen, ok := server["listen_health"].(string)
@@ -217,7 +223,8 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 	features.KubernetesAPI = kubernetesSourceNeedsAPI(sources["kubernetes"])
 
 	draSource, usesDRA := sources["dra"]
-	if usesDRA && settingEnabled(draSource) {
+	draAvailable := usesDRA && settingEnabled(draSource)
+	if draAvailable {
 		if !options.DRA {
 			return features, fmt.Errorf("dcgmExporter.nativeConfig.sources.dra requires the GPUCluster DRA exporter")
 		}
@@ -225,14 +232,14 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 		if !ok || draConfig["mode"] != "kubernetes" {
 			return features, fmt.Errorf("dcgmExporter.nativeConfig.sources.dra.mode must be kubernetes")
 		}
-		features.DRA = true
 	}
-	if enrichmentEnabled(config, "dra") && !features.DRA {
+	if enrichmentEnabled(config, "dra") && !draAvailable {
 		return features, fmt.Errorf("dcgmExporter.nativeConfig enables DRA enrichment without an available DRA source")
 	}
 
 	hpcSource, usesHPC := sources["hpc_jobs"]
-	if usesHPC && settingEnabled(hpcSource) {
+	hpcAvailable := usesHPC && settingEnabled(hpcSource)
+	if hpcAvailable {
 		hpcConfig, ok := hpcSource.(map[string]any)
 		mappingDir, hasMappingDir := hpcConfig["mapping_dir"].(string)
 		if !ok || !hasMappingDir || mappingDir == "" {
@@ -241,30 +248,12 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 		if options.HPCJobMappingDir == "" || mappingDir != options.HPCJobMappingDir {
 			return features, fmt.Errorf("dcgmExporter.nativeConfig.sources.hpc_jobs.mapping_dir must match the mounted HPC job mapping directory")
 		}
-		features.HPCJobMappingDir = mappingDir
 	}
-	if enrichmentEnabled(config, "hpc_jobs") && features.HPCJobMappingDir == "" {
+	if enrichmentEnabled(config, "hpc_jobs") && !hpcAvailable {
 		return features, fmt.Errorf("dcgmExporter.nativeConfig enables HPC job enrichment without a mounted HPC job mapping source")
 	}
 
 	return features, nil
-}
-
-func isVersionTwo(value any) bool {
-	switch number := value.(type) {
-	case int:
-		return number == 2
-	case int32:
-		return number == 2
-	case int64:
-		return number == 2
-	case uint64:
-		return number == 2
-	case float64:
-		return number == 2
-	default:
-		return false
-	}
 }
 
 func nestedMap(parent map[string]any, key string) map[string]any {
@@ -308,7 +297,7 @@ func validHealthAddress(address string, hostNetwork bool, healthPort int32) bool
 	if err != nil || port != strconv.Itoa(int(healthPort)) {
 		return false
 	}
-	return host == "" || host == "0.0.0.0" || host == "::"
+	return wildcardHost(host)
 }
 
 func validateNativeMetricsFiles(config map[string]any, customMetricsEnabled bool) error {
@@ -381,13 +370,6 @@ func settingEnabled(value any) bool {
 	default:
 		return false
 	}
-}
-
-func nativeConfigUsesLoopbackHostEngine(config map[string]any) bool {
-	sources := nestedMap(config, "sources")
-	dcgm := nestedMap(sources, "dcgm")
-	hostEngine, _ := dcgm["hostengine"].(string)
-	return isLoopbackHostEngine(hostEngine)
 }
 
 // ValidateLegacyConfig rejects selectors that use the Operator-managed version 2 config.

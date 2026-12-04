@@ -476,8 +476,19 @@ func isRBACEnabled(name string, config *gpuv1.ClusterPolicySpec) bool {
 }
 
 func validateNativeDCGMExporterBeforeRBACMutation(n ClusterPolicyController) error {
-	_, _, _, _, err := resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n)
-	return err
+	image, err := gpuv1.ImagePath(&n.singleton.Spec.DCGMExporter)
+	if err != nil {
+		return err
+	}
+	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(image)
+	exporterConfig, _, nativeConfig, _, err := resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n, dedicatedHealth)
+	if err != nil || !dedicatedHealth {
+		return err
+	}
+	annotations := make(map[string]string, len(n.singleton.Spec.Daemonsets.Annotations)+len(n.singleton.Spec.DCGMExporter.Annotations)+1)
+	maps.Copy(annotations, n.singleton.Spec.DCGMExporter.Annotations)
+	maps.Copy(annotations, n.singleton.Spec.Daemonsets.Annotations)
+	return dcgmexporter.SetConfigAnnotation(annotations, exporterConfig, nativeConfig != nil)
 }
 
 // ClusterRole creates ClusterRole resource
@@ -783,8 +794,6 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 		logger.Error(err, "Failed to apply common Daemonset transformation", "resource", obj.Name)
 		return err
 	}
-	// Make global annotations visible to DCGM Exporter's reserved-key and size checks.
-	applyCommonDaemonsetAnnotations(obj, &n.singleton.Spec.Daemonsets)
 
 	// transform the host-root and host-dev-char volumes if a custom host root is configured with the operator
 	transformForHostRoot(obj, n.singleton.Spec.HostPaths.RootFS)
@@ -817,10 +826,6 @@ func applyCommonDaemonsetMetadata(obj *appsv1.DaemonSet, dsSpec *gpuv1.Daemonset
 		applyCommonDaemonsetLabel(obj, labelKey, labelValue, logger)
 	}
 
-	applyCommonDaemonsetAnnotations(obj, dsSpec)
-}
-
-func applyCommonDaemonsetAnnotations(obj *appsv1.DaemonSet, dsSpec *gpuv1.DaemonsetsSpec) {
 	if len(dsSpec.Annotations) == 0 {
 		return
 	}
@@ -1865,21 +1870,6 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
-func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, error) {
-	options, err := clusterPolicyDCGMExporterConfigOptions(config, hostNetwork, dedicatedHealth)
-	if err != nil {
-		return nil, dcgmexporter.ConfigOptions{}, err
-	}
-	if !dedicatedHealth {
-		return nil, options, nil
-	}
-	data, err := dcgmexporter.RenderConfig(options)
-	if err != nil {
-		return nil, options, err
-	}
-	return data, options, nil
-}
-
 func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) (dcgmexporter.ConfigOptions, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
@@ -1911,6 +1901,7 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 	if config.DCGMExporter.NativeConfig != nil {
 		nativeOptions := dcgmexporter.NativeConfigOptions{
 			HostNetwork:       options.HostNetwork,
+			RequireHostEngine: options.HostEngine != "",
 			HPCJobMappingDir:  options.HPCJobMappingDir,
 			WebConfigFilePath: options.WebConfigFilePath,
 		}
@@ -1924,7 +1915,6 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 		if nativeConfig.Features.KubernetesAPI && !isRBACEnabled("nvidia-dcgm-exporter-read-pods", config) {
 			return nil, options, nil, nil, fmt.Errorf("dcgmExporter.nativeConfig requests Kubernetes pod metadata; enable dcgmExporter.enablePodUID or dcgmExporter.enablePodLabels (or the equivalent pod metadata environment setting) to grant the existing read-pods permission")
 		}
-		options.HostNetwork = nativeConfig.Features.HostNetwork
 		return nil, options, nativeConfig, webConfig, nil
 	}
 	data, err := dcgmexporter.RenderConfig(options)
@@ -2128,19 +2118,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 	// Merge global annotations before checking the reserved config key and total size.
 	maps.Copy(obj.Spec.Template.Annotations, config.Daemonsets.Annotations)
-	if nativeConfig != nil {
-		if _, exists := obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]; exists {
-			return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", dcgmexporter.ConfigAnnotation)
-		}
-		delete(obj.Spec.Template.Annotations, dcgmexporter.ConfigAnnotation)
-	} else {
-		if err := dcgmexporter.ValidateConfigAnnotation(exporterConfig, obj.Spec.Template.Annotations); err != nil {
-			return err
-		}
-		obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(exporterConfig)
-	}
-
-	return nil
+	return dcgmexporter.SetConfigAnnotation(obj.Spec.Template.Annotations, exporterConfig, nativeConfig != nil)
 }
 
 func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
