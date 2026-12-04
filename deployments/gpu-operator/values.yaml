@@ -342,14 +342,13 @@ dcgmExporter:
   imagePullPolicy: IfNotPresent
   env: []
   resources: {}
-  # Omit securityContext to keep the privileged exporter default. Setting it
-  # replaces the entire container security context, so {} drops privileged mode.
-  # For pod and DRA attribution, the exporter user must be able to connect to
-  # the kubelet pod-resources socket. Check workload labels after changing UID.
+  # Omit securityContext to keep the privileged exporter default.
+  # A supplied value replaces the entire container security context, even {}.
+  # With a separate DCGM host engine, you can run the exporter with fewer
+  # privileges. Check that /metrics still includes the counters and workload
+  # labels you rely on. See docs/dcgm-exporter-security.md for an example.
   # For a non-root exporter using webConfig, set daemonsets.podSecurityContext.fsGroup
   # so the exporter can read the group-readable web configuration Secret.
-  # securityContext:
-  #   privileged: true
   hostPID: false
   hostNetwork: false
   # HPC job mapping configuration for correlating GPU metrics with HPC workload manager jobs
