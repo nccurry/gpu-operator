@@ -139,6 +139,52 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 	}
 }
 
+// TestExporterConfigValuesRenderBothSelectors checks that each API receives the config files
+// selected in Helm values, including keys that YAML could otherwise interpret as booleans.
+func TestExporterConfigValuesRenderBothSelectors(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for kind, gpuClusterEnabled := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
+		t.Run(kind, func(t *testing.T) {
+			values := fmt.Sprintf(`
+clusterPolicy: {deployCR: %t}
+gpuCluster: {deployCR: %t}
+driver: {nvidiaDriverCRD: {enabled: true}}
+dcgmExporter:
+  nativeConfig: {name: exporter-config, key: "true"}
+  webConfig: {name: exporter-web, key: "false"}
+`, !gpuClusterEnabled, gpuClusterEnabled)
+			template := "templates/clusterpolicy.yaml"
+			if gpuClusterEnabled {
+				template = "templates/gpucluster.yaml"
+			}
+
+			cmd := exec.Command("helm", // #nosec G204 -- the template is selected from two literals.
+				"template", "gpu-operator", ".", "--values", "-", "--show-only", template,
+				"--api-versions", "resource.k8s.io/v1/DeviceClass")
+			cmd.Stdin = strings.NewReader(values)
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(output))
+
+			var resource struct {
+				Kind string
+				Spec struct {
+					DCGMExporter struct {
+						NativeConfig map[string]any
+						WebConfig    map[string]any
+					}
+				}
+			}
+			require.NoError(t, yaml.Unmarshal(output, &resource))
+			require.Equal(t, kind, resource.Kind)
+			require.Equal(t, map[string]any{"name": "exporter-config", "key": "true"}, resource.Spec.DCGMExporter.NativeConfig)
+			require.Equal(t, map[string]any{"name": "exporter-web", "key": "false"}, resource.Spec.DCGMExporter.WebConfig)
+		})
+	}
+}
+
 // TestExporterConfigValuesRejectPartialSelectors checks that Helm asks for both a resource name
 // and a key when either is set.
 func TestExporterConfigValuesRejectPartialSelectors(t *testing.T) {
