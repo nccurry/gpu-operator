@@ -39,7 +39,6 @@ var deploymentDefaultsJSON []byte
 // DeploymentDefaults contains the container ports and HTTP probes generated from the pinned exporter chart
 // that both Operator deployment paths share.
 type DeploymentDefaults struct {
-	ChartVersion   string                 `json:"chartVersion"`
 	Ports          []corev1.ContainerPort `json:"ports"`
 	StartupProbe   *corev1.Probe          `json:"startupProbe"`
 	LivenessProbe  *corev1.Probe          `json:"livenessProbe"`

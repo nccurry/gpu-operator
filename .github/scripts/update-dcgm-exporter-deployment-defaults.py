@@ -62,8 +62,7 @@ def find_one(objects, kind, description):
         for item in objects
         if item
         and item.get("kind") == kind
-        and item.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/name")
-        == CHART_NAME
+        and item.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/name") == CHART_NAME
     ]
     if len(matches) != 1:
         raise ValueError(f"expected one chart {description}, found {len(matches)}")
@@ -141,8 +140,7 @@ def extract_deployment_defaults(manifests, chart_version):
         for item in objects
         if item
         and item.get("kind") == "ConfigMap"
-        and item.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/name")
-        == CHART_NAME
+        and item.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/name") == CHART_NAME
         and "config.yaml" in item.get("data", {})
     ]
     if len(config_maps) != 1:
