@@ -224,7 +224,7 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, _, set := effectiveStringOption(test.args, test.env, test.envName, test.flags...)
+			got, set := effectiveStringOption(test.args, test.env, test.envName, test.flags...)
 			assert.Equal(t, test.set, set)
 			if test.set {
 				assert.Equal(t, test.want, got)

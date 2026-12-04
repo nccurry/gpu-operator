@@ -126,13 +126,13 @@ func (r *ResolvedConfig) protectServer(config, base map[string]any, metricsPort 
 		config["outputs"] = outputs
 	}
 	for name := range outputs {
-		output, err := configSection(outputs, name, "outputs."+name)
+		output, err := configSection(outputs, name, "outputs.*")
 		if err != nil {
 			return err
 		}
 
 		listen := fmt.Sprintf(":%d", metricsPort)
-		outputPath := "outputs." + name + "."
+		outputPath := "outputs.*."
 		r.keepConfigValue(output, "type", outputPath+"type", metricsType, exactConfigValue(metricsType))
 		r.keepConfigValue(output, "schema", outputPath+"schema", metricsSchema, exactConfigValue(metricsSchema))
 		r.keepConfigValue(output, "listen", outputPath+"listen", listen, func(value any) bool {
@@ -202,7 +202,7 @@ func (r *ResolvedConfig) applyOverlay(base, overlay map[string]any, metricsPort 
 			enrichment[key] = value
 		}
 	}
-	return enrichment, nil
+	return metrics, nil
 }
 
 // usesManagedMetricsPath detects attempts to read one of the Operator's collector mounts.
@@ -213,7 +213,8 @@ func usesManagedMetricsPath(file string) bool {
 }
 
 // protectSources keeps runtime paths aligned with mounts and checks the effective permissions.
-func (r *ResolvedConfig) protectSources(config, enrichment map[string]any) error {
+func (r *ResolvedConfig) protectSources(config, metric map[string]any) error {
+	enrichment := nestedMap(metric, "enrichment")
 	sources, err := configSection(config, "sources", "sources")
 	if err != nil {
 		return err
@@ -234,16 +235,15 @@ func (r *ResolvedConfig) protectSources(config, enrichment map[string]any) error
 		return err
 	}
 
-	if effectiveBoolOption(settingEnabled(enrichment["container"]), r.Args, r.Env, containerLabelsEnvName, containerLabelsFlags...) {
+	if effectiveBoolOption(settingEnabled(enrichment["container"]), r.effectiveArgs, r.effectiveEnv, containerLabelsEnvName, containerLabelsFlags...) {
 		return fmt.Errorf("%s.metrics[0].enrichment.container requires a container runtime socket, which the Operator exporter does not mount", configField)
 	}
 
-	metric := config["metrics"].([]any)[0].(map[string]any)
 	file, _ := metric["file"].(string)
 	if file != "" && !path.IsAbs(file) {
 		file = path.Join(ConfigFileDirectory, file)
 	}
-	if value, _, explicit := effectiveStringOption(r.Args, r.Env, metricsCollectorsEnvName, collectorsFlags...); explicit {
+	if value, explicit := effectiveStringOption(r.effectiveArgs, r.effectiveEnv, metricsCollectorsEnvName, collectorsFlags...); explicit {
 		file = value
 	}
 	if r.ConfigMapData {
@@ -251,13 +251,16 @@ func (r *ResolvedConfig) protectSources(config, enrichment map[string]any) error
 		file = ""
 	}
 	if r.Options.MetricsConfigName == "" && usesManagedMetricsPath(file) {
-		return fmt.Errorf("%s.metrics[0].file selects %q without the mount from %s.name", configField, file, configField)
+		return fmt.Errorf("%s.metrics[0].file selects the Operator's custom CSV path without the mount from %s.name", configField, configField)
 	}
 
 	if _, hasDCGM := sources["dcgm"]; hasDCGM || r.Options.HostEngine != "" {
 		dcgm, err := configSection(sources, "dcgm", "sources.dcgm")
 		if err != nil {
 			return err
+		}
+		if address, ok := dcgm["hostengine"].(string); ok {
+			dcgm["hostengine"] = strings.TrimSpace(address)
 		}
 		r.keepConfigValue(dcgm, "hostengine", "sources.dcgm.hostengine", r.Options.HostEngine, func(value any) bool {
 			address, ok := value.(string)
@@ -274,10 +277,10 @@ func (r *ResolvedConfig) checkPodAccess(kubernetes, enrichment map[string]any) e
 		return err
 	}
 
-	uid := effectiveBoolOption(settingEnabled(kubernetes["pod_uid"]), r.Args, r.Env, podUIDEnvName, podUIDFlags...)
-	labels := effectiveBoolOption(settingEnabled(podLabels["enabled"]), r.Args, r.Env, podLabelsEnvName, podLabelsFlags...)
+	uid := effectiveBoolOption(settingEnabled(kubernetes["pod_uid"]), r.effectiveArgs, r.effectiveEnv, podUIDEnvName, podUIDFlags...)
+	labels := effectiveBoolOption(settingEnabled(podLabels["enabled"]), r.effectiveArgs, r.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
 	// Older settings treated a missing allowlist as "all labels".
-	legacyLabels := effectiveBoolOption(r.Options.PodLabels, r.Args, r.Env, podLabelsEnvName, podLabelsFlags...)
+	legacyLabels := effectiveBoolOption(r.Options.PodLabels, r.effectiveArgs, r.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
 	if labels && legacyLabels {
 		if _, present := podLabels["allow"]; !present {
 			podLabels["allow"] = []string{".*"}
@@ -287,7 +290,7 @@ func (r *ResolvedConfig) checkPodAccess(kubernetes, enrichment map[string]any) e
 		delete(kubernetes, "pod_labels")
 	}
 
-	useKubernetes := effectiveBoolOption(settingEnabled(enrichment["kubernetes"]), r.Args, r.Env, kubernetesEnvName, kubernetesFlags...)
+	useKubernetes := effectiveBoolOption(settingEnabled(enrichment["kubernetes"]), r.effectiveArgs, r.effectiveEnv, kubernetesEnvName, kubernetesFlags...)
 	if useKubernetes && (uid || labels) && !r.ReadPods {
 		return fmt.Errorf("%s.sources.kubernetes requests Pod metadata; set dcgmExporter.rbac.readPods=true to grant Pod read access", configField)
 	}
@@ -296,7 +299,7 @@ func (r *ResolvedConfig) checkPodAccess(kubernetes, enrichment map[string]any) e
 
 // checkDRA keeps DRA on the Kubernetes source and checks its availability.
 func (r *ResolvedConfig) checkDRA(sources, enrichment map[string]any) error {
-	dra := effectiveBoolOption(settingEnabled(enrichment["dra"]), r.Args, r.Env, enableDRAEnvName, enableDRAFlags...)
+	dra := effectiveBoolOption(settingEnabled(enrichment["dra"]), r.effectiveArgs, r.effectiveEnv, enableDRAEnvName, enableDRAFlags...)
 	_, hasSource := sources["dra"]
 	if !r.Options.DRA && (dra || hasSource) {
 		return fmt.Errorf("%s DRA settings require the GPUCluster DRA exporter", configField)
@@ -308,8 +311,8 @@ func (r *ResolvedConfig) checkDRA(sources, enrichment map[string]any) error {
 		}
 		r.keepConfigValue(draSource, "mode", "sources.dra.mode", "kubernetes", exactConfigValue("kubernetes"))
 	}
-	if dra && !isAutoEnrichment(enrichment["dra"], r.Args, r.Env) &&
-		!effectiveBoolOption(settingEnabled(enrichment["kubernetes"]), r.Args, r.Env, kubernetesEnvName, kubernetesFlags...) {
+	if dra && !isAutoEnrichment(enrichment["dra"], r.effectiveArgs, r.effectiveEnv) &&
+		!effectiveBoolOption(settingEnabled(enrichment["kubernetes"]), r.effectiveArgs, r.effectiveEnv, kubernetesEnvName, kubernetesFlags...) {
 		return fmt.Errorf("%s DRA enrichment requires Kubernetes enrichment", configField)
 	}
 	return nil
@@ -328,7 +331,7 @@ func (r *ResolvedConfig) checkHPC(sources, enrichment map[string]any) error {
 		r.keepConfigValue(hpc, "mapping_dir", "sources.hpc_jobs.mapping_dir", mount, exactConfigValue(mount))
 	} else {
 		requested := hasPath || settingEnabled(enrichment["hpc_jobs"])
-		if value, _, explicit := effectiveStringOption(r.Args, r.Env, hpcMappingEnvName, hpcMappingFlags...); explicit {
+		if value, explicit := effectiveStringOption(r.effectiveArgs, r.effectiveEnv, hpcMappingEnvName, hpcMappingFlags...); explicit {
 			requested = value != ""
 		}
 		if requested {
@@ -354,20 +357,7 @@ func settingEnabled(value any) bool {
 
 // isAutoEnrichment reports when DRA may turn off if Kubernetes attribution is disabled.
 func isAutoEnrichment(value any, args []string, env []gpuv1.EnvVar) bool {
-	for _, variable := range env {
-		if variable.Name == enableDRAEnvName {
-			return false
-		}
-	}
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		name, _, _ := strings.Cut(arg, "=")
-		if name == "--kubernetes-enable-dra" || name == "-kubernetes-enable-dra" {
-			return false
-		}
-	}
+	_, explicit := effectiveStringOption(args, env, enableDRAEnvName, enableDRAFlags...)
 	raw, _ := value.(string)
-	return strings.TrimSpace(raw) == "auto"
+	return !explicit && strings.TrimSpace(raw) == "auto"
 }

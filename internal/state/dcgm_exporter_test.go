@@ -61,8 +61,16 @@ func restMapperWithServiceMonitor(present bool) meta.RESTMapper {
 func newTestDCGMExporterState(t *testing.T, serviceMonitorCRD bool) *configurableState {
 	t.Helper()
 	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
+	var csvMaps []client.Object
+	for _, name := range []string{"custom-dcgm-exporter-metrics", "counters", "csv-one", "csv-two", "true"} {
+		csvMaps = append(csvMaps, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-operator"},
+			Data:       map[string]string{"dcgm-metrics.csv": "DCGM_FI_DEV_GPU_TEMP,gauge,GPU temperature"},
+		})
+	}
 	client := fake.NewClientBuilder().
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD)).
+		WithObjects(csvMaps...).
 		Build()
 	s, err := NewStateDCGMExporter(client, "test-operator", runtime.NewScheme(), dcgmExporterManifestDir)
 	require.NoError(t, err)
@@ -194,7 +202,7 @@ func TestDCGMExporterPodMetadataEnrichment(t *testing.T) {
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		Config: csvExporterConfig("custom-dcgm-exporter-metrics"),
+		Config: csvExporterConfig("true"),
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -209,7 +217,7 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 
 	vol := findVolume(t, ds, "metrics-config")
 	require.NotNil(t, vol.ConfigMap)
-	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
+	assert.Equal(t, "true", vol.ConfigMap.Name)
 	assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, vol.ConfigMap.Items)
 	assert.Contains(t, ds.Spec.Template.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
 		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
@@ -468,7 +476,7 @@ func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
 			require.NoError(t, corev1.AddToScheme(scheme))
 			userConfigMap := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter-config", Namespace: "test-operator", Labels: map[string]string{"owner": "user"}},
-				Data:       map[string]string{"user-data": "preserve-me"},
+				Data:       map[string]string{"user-data": "preserve-me", "dcgm-metrics.csv": "DCGM_FI_DEV_GPU_TEMP,gauge,GPU temperature"},
 			}
 			s.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(userConfigMap.DeepCopy()).Build()
 
@@ -518,9 +526,9 @@ func TestDCGMExporterRejectsReservedOrOversizedPodAnnotations(t *testing.T) {
 	}
 }
 
-// TestDCGMExporterKubernetesExpandedAddressPassesThrough checks that the exporter receives the
-// address argument unchanged.
-func TestDCGMExporterKubernetesExpandedAddressPassesThrough(t *testing.T) {
+// TestDCGMExporterKubernetesExpandedAddressUsesLiteral checks that a validated listener reaches the
+// exporter after resolving its literal input.
+func TestDCGMExporterKubernetesExpandedAddressUsesLiteral(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		Args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"},
@@ -531,7 +539,7 @@ func TestDCGMExporterKubernetesExpandedAddressPassesThrough(t *testing.T) {
 	require.NoError(t, err)
 
 	ds := findDaemonSet(t, objs)
-	assert.Equal(t, []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}, ds.Spec.Template.Spec.Containers[0].Args)
+	assert.Equal(t, []string{"--address=:9400"}, ds.Spec.Template.Spec.Containers[0].Args)
 }
 
 // TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes checks that the probes use loopback
