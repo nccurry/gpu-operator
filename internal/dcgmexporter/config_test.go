@@ -363,6 +363,7 @@ func TestValidateUserOverridesAllowsCompatibleOptions(t *testing.T) {
 		{name: "metrics address alias", args: []string{"--a", metricsAddress}},
 		{name: "metrics IPv4 wildcard listener", env: []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: metricsIPv4Address}}},
 		{name: "metrics IPv6 wildcard listener", args: []string{"-a", metricsIPv6Address}},
+		{name: "expanded IPv6 wildcard listener", args: []string{"-a", defaultPortAddress(t, "0:0:0:0:0:0:0:0", MetricsPortName)}},
 		{name: "Kubernetes-expanded listener", args: []string{"--address", "$(EXPORTER_LISTEN_ADDRESS)"}},
 		{name: "Kubernetes-expanded listener equals form", args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}},
 		{name: "Kubernetes-expanded host with Service port", args: []string{"--address", fmt.Sprintf("$(EXPORTER_HOST):%d", metricsPort)}},
