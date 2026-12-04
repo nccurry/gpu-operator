@@ -84,12 +84,14 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
-        {{- range .DCGMExporter.Spec.Env }}
+        {{- range .Env }}
         - name: {{ .Name }}
           value: {{ .Value | quote }}
         {{- end }}
+        {{- if .DedicatedHealth }}
         - name: {{ .ConfigFileEnvName }}
           value: {{ .ConfigFilePath | quote }}
+        {{- end }}
         securityContext:
           privileged: true
         ports: {{ .ContainerDefaults.Ports | toJson }}
@@ -108,9 +110,11 @@ spec:
           claims:
           - name: admin-gpus
         volumeMounts:
+        {{- if .DedicatedHealth }}
         - name: {{ .ConfigVolumeName }}
           readOnly: true
           mountPath: {{ .ConfigFileDirectory }}
+        {{- end }}
         - name: pod-gpu-resources
           readOnly: true
           mountPath: /var/lib/kubelet/pod-resources
@@ -125,12 +129,14 @@ spec:
           mountPath: {{ .HPCJobMappingDir }}
         {{- end }}
       volumes:
+      {{- if .DedicatedHealth }}
       - name: {{ .ConfigVolumeName }}
         downwardAPI:
           items:
           - fieldRef:
               fieldPath: {{ printf "metadata.annotations['%s']" .ConfigAnnotation | quote }}
             path: {{ .ConfigFileName }}
+      {{- end }}
       - name: pod-gpu-resources
         hostPath:
           path: {{ .PodResourcesDir }}
