@@ -484,7 +484,7 @@ func validateNativeDCGMExporterBeforeRBACMutation(n ClusterPolicyController) err
 		return err
 	}
 	resolved, err := resolveClusterPolicyExporter(image, &n.singleton.Spec)
-	if err != nil || resolved.ConfigFilePath == "" {
+	if err != nil || resolved.ConfigVolume == nil {
 		return err
 	}
 
@@ -1988,8 +1988,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	// Override the base asset's automountServiceAccountToken=false when the
 	// effective settings or native config read from the Kubernetes API.
-	if dcgmexporter.PodMetadataEnabled(&config.DCGMExporter) || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) ||
-		(nativeConfig != nil && nativeConfig.Features.KubernetesAPI) {
+	if dcgmexporter.PodMetadataEnabled(&config.DCGMExporter) || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
@@ -2016,31 +2015,9 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 	}
 
-	if resolved.ConfigFilePath != "" {
-		configVolume := corev1.Volume{
-			Name: dcgmexporter.ConfigVolumeName,
-		}
-		if nativeConfig != nil {
-			configVolume.ConfigMap = &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: nativeConfig.Name},
-				Items:                []corev1.KeyToPath{{Key: nativeConfig.Key, Path: dcgmexporter.ConfigFileName}},
-			}
-		} else {
-			configVolume.DownwardAPI = &corev1.DownwardAPIVolumeSource{
-				Items: []corev1.DownwardAPIVolumeFile{{
-					Path: dcgmexporter.ConfigFileName,
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: "metadata.annotations['" + dcgmexporter.ConfigAnnotation + "']",
-					},
-				}},
-			}
-		}
-		upsertPodVolume(&obj.Spec.Template.Spec, configVolume)
-		upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
-			Name:      dcgmexporter.ConfigVolumeName,
-			ReadOnly:  true,
-			MountPath: dcgmexporter.ConfigFileDirectory,
-		})
+	if resolved.ConfigVolume != nil {
+		upsertPodVolume(&obj.Spec.Template.Spec, *resolved.ConfigVolume)
+		upsertContainerVolumeMount(container, *resolved.ConfigVolumeMount)
 		if webConfig != nil {
 			upsertPodVolume(&obj.Spec.Template.Spec, webConfig.Volume())
 			upsertContainerVolumeMount(container, dcgmexporter.WebConfigVolumeMount())
@@ -2062,7 +2039,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	for _, variable := range resolved.Env {
 		setContainerEnv(container, variable.Name, variable.Value)
 	}
-	if resolved.ConfigFilePath == "" {
+	if resolved.ConfigVolume == nil {
 		return nil
 	}
 

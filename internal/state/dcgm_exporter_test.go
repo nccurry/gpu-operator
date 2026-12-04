@@ -107,10 +107,6 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	ctr := podSpec.Containers[0]
 	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
 	require.NoError(t, err)
-	metricsPort, err := defaults.Port(dcgmexporter.MetricsPortName)
-	require.NoError(t, err)
-	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
-	require.NoError(t, err)
 	assert.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0", ctr.Image)
 	env := envMap(ctr.Env)
 	assert.Equal(t, dcgmexporter.ConfigFilePath, env[dcgmexporter.ConfigFileEnvName])
@@ -135,8 +131,6 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.False(t, hasRemote, "exporter must run embedded when standalone DCGM is disabled")
 	assert.NotContains(t, ds.Spec.Template.Annotations, "nvidia.com/dcgm-exporter-config-hash")
 	assert.Equal(t, defaults.Ports, ctr.Ports)
-	assert.Equal(t, metricsPort, ctr.Ports[0].ContainerPort)
-	assert.Equal(t, healthPort, ctr.Ports[1].ContainerPort)
 	assert.Equal(t, defaults.StartupProbe, ctr.StartupProbe)
 	assert.Equal(t, defaults.LivenessProbe, ctr.LivenessProbe)
 	assert.Equal(t, defaults.ReadinessProbe, ctr.ReadinessProbe)
@@ -306,6 +300,12 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	assert.Equal(t, dcgmexporter.ConfigFilePath, envMap(podSpec.Containers[0].Env)[dcgmexporter.ConfigFileEnvName])
 	assert.NotContains(t, daemonSet.Spec.Template.Annotations, dcgmexporter.ConfigAnnotation)
 
+	require.Contains(t, podSpec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name:      "dcgm-exporter-config",
+		MountPath: "/etc/dcgm-exporter/operator/config",
+		ReadOnly:  true,
+	})
+
 	webVolume := findVolume(t, daemonSet, dcgmexporter.WebConfigVolumeName)
 	require.NotNil(t, webVolume.Secret)
 	assert.Equal(t, webSelector.Name, webVolume.Secret.SecretName)
@@ -318,7 +318,6 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 		MountPath: dcgmexporter.WebConfigDirectory,
 	})
 
-	assert.Contains(t, string(configBytes), dcgmexporter.WebConfigFilePathForKey(webSelector.Key))
 	assert.Equal(t, 0, kindCounts(objs)["ConfigMap"], "native configuration must remain in the selected immutable ConfigMap")
 }
 

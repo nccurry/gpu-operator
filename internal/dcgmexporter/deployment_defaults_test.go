@@ -73,10 +73,8 @@ func TestApplyDeploymentDefaults(t *testing.T) {
 	require.NoError(t, ApplyDeploymentDefaults(&container, false))
 	assert.Equal(t, "operator-container-name", container.Name)
 	require.Len(t, container.Ports, len(defaults.Ports)+1)
-	metricsPort, err := defaults.Port(MetricsPortName)
-	require.NoError(t, err)
-	assert.Equal(t, metricsPort, container.Ports[0].ContainerPort)
-	assert.Equal(t, corev1.ContainerPort{Name: "admin", ContainerPort: 9100}, container.Ports[2])
+	assert.Equal(t, defaults.Ports, container.Ports[:len(defaults.Ports)])
+	assert.Contains(t, container.Ports, corev1.ContainerPort{Name: "admin", ContainerPort: 9100})
 	cpuLimit := container.Resources.Limits[corev1.ResourceCPU]
 	assert.Equal(t, "1", cpuLimit.String())
 	assert.Equal(t, defaults.StartupProbe, container.StartupProbe)

@@ -28,8 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
-
-	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
 // NativeConfigOptions describes Operator-managed facilities available to a native config.

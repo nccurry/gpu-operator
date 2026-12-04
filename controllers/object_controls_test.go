@@ -2644,6 +2644,14 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.Equal(t, updatedBinding.RoleRef, retainedBinding.RoleRef)
 	require.Equal(t, updatedBinding.Subjects, retainedBinding.Subjects)
 	clusterPolicy.Spec.DCGMExporter.Args = nil
+	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{"invalid key": "value"}
+	_, err = ClusterRole(controller)
+	require.ErrorContains(t, err, "invalid key")
+	_, err = ClusterRoleBinding(controller)
+	require.ErrorContains(t, err, "invalid key")
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), &rbacv1.ClusterRole{}))
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), &rbacv1.ClusterRoleBinding{}))
+
 	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{dcgmexporter.ConfigAnnotation: "reserved"}
 	_, err = ClusterRole(controller)
 	require.ErrorContains(t, err, "reserved")
