@@ -170,7 +170,7 @@ func validateMetricsConfigMap(ctx context.Context, reader client.Reader, namespa
 	}
 	_, hasData := configMap.Data[key]
 	_, hasBinary := configMap.BinaryData[key]
-	if !hasData && !(allowBinary && hasBinary) {
+	if !hasData && (!allowBinary || !hasBinary) {
 		return fmt.Errorf("%s selects a ConfigMap missing the %q key", field, key)
 	}
 	return nil
