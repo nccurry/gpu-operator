@@ -467,22 +467,19 @@ spec:
                       type: string
                     type: array
                   config:
-                    description: 'Optional: Custom metrics configuration for NVIDIA
-                      DCGM Exporter'
-                    properties:
-                      name:
-                        description: ConfigMap name with file dcgm-metrics.csv for
-                          metrics to be collected by NVIDIA DCGM Exporter
-                        type: string
+                    description: |-
+                      Config accepts DCGM Exporter v2 options or a configMap name and key in the Operator namespace.
+                      The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
                     type: object
+                    x-kubernetes-preserve-unknown-fields: true
                   enablePodLabels:
                     description: |-
-                      Enable Kubernetes pod labels as Prometheus label dimensions in DCGM exporter metrics.
+                      This setting is deprecated. Use config.sources.kubernetes.pod_labels.enabled.
                       (Requires cluster-level read access to pods.)
                     type: boolean
                   enablePodUID:
                     description: |-
-                      Enable Kubernetes pod UID as a Prometheus label dimension in DCGM exporter metrics.
+                      This setting is deprecated. Use config.sources.kubernetes.pod_uid.
                       (Requires cluster-level read access to pods.)
                     type: boolean
                   enabled:
@@ -538,47 +535,22 @@ spec:
                     items:
                       type: string
                     type: array
-                  nativeConfig:
-                    description: |-
-                      Optional: Reference to an immutable ConfigMap key containing a complete DCGM Exporter v2 configuration.
-                      The ConfigMap must be in the Operator namespace and must have immutable set to true.
-                    properties:
-                      key:
-                        description: |-
-                          The key to select from the ConfigMap's Data field.
-                          Keys in the BinaryData field are not currently propagated to container env vars.
-                        type: string
-                      name:
-                        default: ""
-                        description: |-
-                          Name of the referent.
-                          This field is effectively required, but due to backwards compatibility is
-                          allowed to be empty. Instances of this type with an empty value here are
-                          almost certainly wrong.
-                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                        type: string
-                      optional:
-                        description: Specify whether the ConfigMap or its key must
-                          be defined
-                        type: boolean
-                    required:
-                    - key
-                    type: object
-                    x-kubernetes-map-type: atomic
-                    x-kubernetes-validations:
-                    - message: nativeConfig.name is required
-                      rule: has(self.name) && self.name != ''
-                    - message: nativeConfig.key is required
-                      rule: has(self.key) && self.key != ''
-                    - message: nativeConfig.optional must be false
-                      rule: '!has(self.optional) || !self.optional'
                   podLabelAllowlistRegex:
                     description: |-
-                      Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
+                      This setting is deprecated. Use config.sources.kubernetes.pod_labels.allow.
                       Empty means all pod labels are included.
                     items:
                       type: string
                     type: array
+                  rbac:
+                    description: RBAC controls the additional permissions for the
+                      ClusterPolicy exporter.
+                    properties:
+                      readPods:
+                        description: ReadPods grants Pod read access for pod UID and
+                          label enrichment.
+                        type: boolean
+                    type: object
                   repository:
                     description: NVIDIA DCGM Exporter image repository
                     type: string

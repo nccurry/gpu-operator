@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -219,7 +220,7 @@ func TestDCGMExporterPodMetadataEnrichment(t *testing.T) {
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+		Config: csvExporterConfig("custom-dcgm-exporter-metrics"),
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -241,21 +242,21 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	}, "the ConfigMap key is projected into its parent directory without subPath")
 }
 
-// TestDCGMExporterCollectorOverrides checks that GPUCluster keeps user collector settings and still mounts the custom CSV.
+// TestDCGMExporterCollectorOverrides checks that GPUCluster keeps the selected CSV when legacy options conflict.
 func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	state := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "counters"},
-		Args:          []string{"--collectors=/user/flags.csv"},
-		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
+		Config: csvExporterConfig("counters"),
+		Args:   []string{"--collectors=/user/flags.csv"},
+		Env:    []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
 	}
 
 	objects, err := state.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
 
 	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
-	assert.Equal(t, spec.Args, container.Args)
-	assert.Equal(t, "/user/env.csv", envMap(container.Env)["DCGM_EXPORTER_COLLECTORS"])
+	assert.Empty(t, container.Args)
+	assert.NotContains(t, envMap(container.Env), "DCGM_EXPORTER_COLLECTORS")
 	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
 	})
@@ -274,27 +275,24 @@ func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
 	require.ErrorContains(t, err, "require an exporter image tagged 4.10.0 or later")
 }
 
-// TestDCGMExporterNativeConfigAndWebSecretProjection checks the ConfigMap and Secret mounts on a
+// TestDCGMExporterConfigOverlayAndWebSecretProjection checks the ConfigMap and Secret mounts on a
 // GPUCluster exporter.
-func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
+func TestDCGMExporterConfigOverlayAndWebSecretProjection(t *testing.T) {
 	webSelector := &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "123"},
 		Key:                  "web-config.yaml",
 	}
 	spec := &nvidiav1.DCGMExporterSpec{
-		NativeConfig: &corev1.ConfigMapKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-config-v1"},
-			Key:                  "true",
-		},
+		Config:    referencedExporterConfig("exporter-config-v1", "true"),
 		WebConfig: webSelector,
 	}
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptionsFromSpec(spec, "", false, true))
 	require.NoError(t, err)
 	immutable := true
 	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: spec.NativeConfig.Name, Namespace: "test-operator"},
+		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: "test-operator"},
 		Immutable:  &immutable,
-		Data:       map[string]string{spec.NativeConfig.Key: string(configBytes)},
+		Data:       map[string]string{"true": string(configBytes)},
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: webSelector.Name, Namespace: "test-operator"},
@@ -318,13 +316,11 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	podSpec := daemonSet.Spec.Template.Spec
 
 	configVolume := findVolume(t, daemonSet, dcgmexporter.ConfigVolumeName)
-	require.NotNil(t, configVolume.ConfigMap)
-	assert.Equal(t, spec.NativeConfig.Name, configVolume.ConfigMap.Name)
-	require.Len(t, configVolume.ConfigMap.Items, 1)
-	assert.Equal(t, spec.NativeConfig.Key, configVolume.ConfigMap.Items[0].Key)
-	assert.Equal(t, dcgmexporter.ConfigFileName, configVolume.ConfigMap.Items[0].Path)
+	require.NotNil(t, configVolume.DownwardAPI)
+	require.Len(t, configVolume.DownwardAPI.Items, 1)
+	assert.Equal(t, dcgmexporter.ConfigFileName, configVolume.DownwardAPI.Items[0].Path)
 	assert.Equal(t, dcgmexporter.ConfigFilePath, envMap(podSpec.Containers[0].Env)[dcgmexporter.ConfigFileEnvName])
-	assert.NotContains(t, daemonSet.Spec.Template.Annotations, dcgmexporter.ConfigAnnotation)
+	assert.Contains(t, daemonSet.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "web_config_file:")
 
 	require.Contains(t, podSpec.Containers[0].VolumeMounts, corev1.VolumeMount{
 		Name:      "dcgm-exporter-config",
@@ -344,12 +340,12 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 		MountPath: dcgmexporter.WebConfigDirectory,
 	})
 
-	assert.Equal(t, 0, kindCounts(objs)["ConfigMap"], "native configuration must remain in the selected immutable ConfigMap")
+	assert.Equal(t, 0, kindCounts(objs)["ConfigMap"], "the Operator does not create any exporter ConfigMaps")
 }
 
-// TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn checks that the GPUCluster exporter can
+// TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn checks that the GPUCluster exporter can
 // reach a loopback host engine only with host networking.
-func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
+func TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{
 		HostEngine:  "localhost:5555",
 		HostNetwork: true,
@@ -370,17 +366,16 @@ func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	s.client = k8sClient
 	spec := &nvidiav1.DCGMExporterSpec{
 		HostNetwork: new(false),
-		NativeConfig: &corev1.ConfigMapKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: configMap.Name},
-			Key:                  "exporter.yaml",
-		},
+		Config:      referencedExporterConfig(configMap.Name, "exporter.yaml"),
 	}
 	cr := exporterCR(spec)
-	_, err = s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
-	require.ErrorContains(t, err, "set dcgmExporter.hostNetwork=true")
+	objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+	require.NoError(t, err)
+	assert.NotContains(t, exporterConfig(t, objects), "localhost:5555")
+	assert.False(t, findDaemonSet(t, objects).Spec.Template.Spec.HostNetwork)
 
 	spec.HostNetwork = new(true)
-	objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+	objects, err = s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
 
 	daemonSet := findDaemonSet(t, objects)
@@ -388,14 +383,11 @@ func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	assert.Equal(t, "127.0.0.1", daemonSet.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
 }
 
-// TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet checks that a bad config leaves the
+// TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet checks that a bad config leaves the
 // existing GPUCluster DaemonSet in place.
-func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
+func TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet(t *testing.T) {
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		NativeConfig: &corev1.ConfigMapKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "mutable-config"},
-			Key:                  "exporter.yaml",
-		},
+		Config: referencedExporterConfig("mutable-config", "exporter.yaml"),
 	})
 	previous := &appsv1.DaemonSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter-dra", Namespace: "test-operator"},
@@ -452,10 +444,10 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 func TestDCGMExporterConfigAnnotationExcludesMetricsConfigMapSelection(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	firstCR := exporterCR(&nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "csv-one"},
+		Config: csvExporterConfig("csv-one"),
 	})
 	secondCR := exporterCR(&nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "csv-two"},
+		Config: csvExporterConfig("csv-two"),
 	})
 
 	firstObjects, err := s.getManifestObjects(context.Background(), firstCR, draSupportedCatalog())
@@ -508,7 +500,7 @@ func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
 
 			spec := &nvidiav1.DCGMExporterSpec{Enabled: &enabled}
 			if enabled {
-				spec.MetricsConfig = &nvidiav1.DCGMExporterMetricsConfig{Name: userConfigMap.Name}
+				spec.Config = csvExporterConfig(userConfigMap.Name)
 			}
 			objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 			require.NoError(t, err)
@@ -556,7 +548,10 @@ func TestDCGMExporterRejectsReservedOrOversizedPodAnnotations(t *testing.T) {
 // address argument unchanged.
 func TestDCGMExporterKubernetesExpandedAddressPassesThrough(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
-	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}})
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"},
+		Env:  []nvidiav1.EnvVar{{Name: "EXPORTER_LISTEN_ADDRESS", Value: ":9400"}},
+	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
@@ -587,9 +582,9 @@ func TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes(t *testing.T) {
 	assert.Contains(t, exporterConfig(t, objs), fmt.Sprintf("listen_health: 127.0.0.1:%d", healthPort))
 }
 
-// TestDCGMExporterRejectsManagedConfigOverrides checks that 4.10 settings cannot bypass the
+// TestDCGMExporterRestoresManagedConfigOverrides checks that 4.10 settings cannot bypass the
 // generated config and Service.
-func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
+func TestDCGMExporterRestoresManagedConfigOverrides(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
 	for _, test := range []struct {
@@ -601,8 +596,12 @@ func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
-			_, err := s.getManifestObjects(context.Background(), exporterCR(test.spec), draSupportedCatalog())
-			require.Error(t, err)
+			objs, err := s.getManifestObjects(context.Background(), exporterCR(test.spec), draSupportedCatalog())
+			require.NoError(t, err)
+			container := findDaemonSet(t, objs).Spec.Template.Spec.Containers[0]
+			assert.Empty(t, container.Args)
+			assert.Equal(t, dcgmexporter.ConfigFilePath, envMap(container.Env)[dcgmexporter.ConfigFileEnvName])
+			assert.Contains(t, exporterConfig(t, objs), "listen: :9400")
 		})
 	}
 }
@@ -832,8 +831,8 @@ func TestDCGMExporterLegacyPin(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-metrics"},
-		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom/exporter.yaml"}},
+		Config: csvExporterConfig("custom-metrics"),
+		Env:    []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom/exporter.yaml"}},
 	}
 
 	objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
@@ -854,4 +853,14 @@ func TestDCGMExporterLegacyPin(t *testing.T) {
 	for _, volume := range pod.Spec.Volumes {
 		require.NotEqual(t, dcgmexporter.ConfigVolumeName, volume.Name)
 	}
+}
+
+// csvExporterConfig selects the deprecated collector ConfigMap in render tests.
+func csvExporterConfig(name string) *apiextensionsv1.JSON {
+	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"name":%q}`, name)}
+}
+
+// referencedExporterConfig selects an immutable config revision in render tests.
+func referencedExporterConfig(name, key string) *apiextensionsv1.JSON {
+	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"configMap":{"name":%q,"key":%q}}`, name, key)}
 }

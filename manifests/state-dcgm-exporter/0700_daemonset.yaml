@@ -76,9 +76,9 @@ spec:
         {{- if .DCGMExporter.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DCGMExporter.Spec.ImagePullPolicy }}
         {{- end }}
-        {{- if .DCGMExporter.Spec.Args }}
+        {{- if .Args }}
         args:
-        {{- range .DCGMExporter.Spec.Args }}
+        {{- range .Args }}
         - {{ . | quote }}
         {{- end }}
         {{- end }}

@@ -1953,6 +1953,36 @@ func TestDCGMExporter(t *testing.T) {
 		},
 	}
 
+	for _, access := range []struct {
+		name       string
+		readPods   bool
+		configUID  bool
+		legacyUID  bool
+		wantAccess bool
+	}{
+		{name: "readPods false"},
+		{name: "readPods true", readPods: true, wantAccess: true},
+		{name: "YAML UID with readPods true", readPods: true, configUID: true, wantAccess: true},
+		{name: "legacy UID with readPods false", legacyUID: true, wantAccess: true},
+	} {
+		input := getDCGMExporterTestInput("default")
+		input.Spec.DCGMExporter.RBAC = &gpuv1.DCGMExporterRBAC{ReadPods: access.readPods}
+		if access.configUID {
+			input.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":true}}}`)}
+		}
+		if access.legacyUID {
+			input.Spec.DCGMExporter.EnablePodUID = new(true)
+		}
+		output := getDCGMExporterTestOutput("default")
+		output["clusterRoleExists"] = access.wantAccess
+		output["automountToken"] = access.wantAccess
+		testCases = append(testCases, struct {
+			description   string
+			clusterPolicy *gpuv1.ClusterPolicy
+			output        map[string]any
+		}{access.name, input, output})
+	}
+
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
 			ds, err := testDaemonsetCommon(t, tc.clusterPolicy, "DCGMExporter", tc.output["numDaemonsets"].(int))
@@ -2013,11 +2043,11 @@ func TestDCGMExporter(t *testing.T) {
 			clusterRoleBinding := &rbacv1.ClusterRoleBinding{}
 			clusterRoleBindingGetErr := clusterPolicyController.client.Get(context.Background(), clusterRoleKey, clusterRoleBinding)
 			if tc.output["clusterRoleExists"].(bool) {
-				require.NoError(t, clusterRoleGetErr, "ClusterRole should exist when pod metadata enrichment is enabled")
-				require.NoError(t, clusterRoleBindingGetErr, "ClusterRoleBinding should exist when pod metadata enrichment is enabled")
+				require.NoError(t, clusterRoleGetErr, "ClusterRole should exist when Pod reads are enabled")
+				require.NoError(t, clusterRoleBindingGetErr, "ClusterRoleBinding should exist when Pod reads are enabled")
 			} else {
-				require.True(t, apierrors.IsNotFound(clusterRoleGetErr), "ClusterRole should not exist when pod metadata enrichment is disabled (got err=%v)", clusterRoleGetErr)
-				require.True(t, apierrors.IsNotFound(clusterRoleBindingGetErr), "ClusterRoleBinding should not exist when pod metadata enrichment is disabled (got err=%v)", clusterRoleBindingGetErr)
+				require.True(t, apierrors.IsNotFound(clusterRoleGetErr), "ClusterRole should not exist when Pod reads are disabled (got err=%v)", clusterRoleGetErr)
+				require.True(t, apierrors.IsNotFound(clusterRoleBindingGetErr), "ClusterRoleBinding should not exist when Pod reads are disabled (got err=%v)", clusterRoleBindingGetErr)
 			}
 
 			require.NotNil(t, ds.Spec.Template.Spec.AutomountServiceAccountToken, "AutomountServiceAccountToken should always be set explicitly")
@@ -2417,9 +2447,9 @@ func TestDCGMExporterServiceMonitorSecureScrape(t *testing.T) {
 	require.Equal(t, auth, endpoint.BasicAuth)
 }
 
-// TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet checks that a bad ConfigMap leaves
+// TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet checks that a bad ConfigMap leaves
 // the running exporter in place.
-func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
+func TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet(t *testing.T) {
 	const operatorNamespace = "operator"
 	clusterPolicy := &gpuv1.ClusterPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
@@ -2427,10 +2457,7 @@ func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 			DCGMExporter: gpuv1.DCGMExporterSpec{
 				Enabled:    new(true),
 				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
-				NativeConfig: &corev1.ConfigMapKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "mutable-exporter-config"},
-					Key:                  "exporter.yaml",
-				},
+				Config: referencedExporterConfig("mutable-exporter-config", "exporter.yaml"),
 			},
 		},
 	}
@@ -2479,9 +2506,9 @@ func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 	require.Equal(t, previous, retained)
 }
 
-// TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn checks when the Operator may grant
+// TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn checks when the Operator may grant
 // or remove permissions to read Pods.
-func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
+func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	const operatorNamespace = "operator"
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{PodUID: true})
 	require.NoError(t, err)
@@ -2527,10 +2554,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
 		Spec: gpuv1.ClusterPolicySpec{DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)}, DCGMExporter: gpuv1.DCGMExporterSpec{
 			Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
-			NativeConfig: &corev1.ConfigMapKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: configMap.Name},
-				Key:                  "exporter.yaml",
-			},
+			Config: referencedExporterConfig(configMap.Name, "exporter.yaml"),
 		}},
 	}
 
@@ -2562,7 +2586,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	} {
 		t.Run(reconcile.name, func(t *testing.T) {
 			state, err := reconcile.fn(controller)
-			require.ErrorContains(t, err, "enable dcgmExporter.enablePodUID or dcgmExporter.enablePodLabels")
+			require.ErrorContains(t, err, "set dcgmExporter.rbac.readPods=true")
 			require.Equal(t, gpuv1.NotReady, state)
 		})
 	}
@@ -2577,7 +2601,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 
 	require.NoError(t, k8sClient.Delete(context.Background(), retainedRole))
 	require.NoError(t, k8sClient.Delete(context.Background(), retainedBinding))
-	clusterPolicy.Spec.DCGMExporter.EnablePodUID = new(true)
+	clusterPolicy.Spec.DCGMExporter.RBAC = &gpuv1.DCGMExporterRBAC{ReadPods: true}
 	for _, reconcile := range []struct {
 		name string
 		fn   func(ClusterPolicyController) (gpuv1.State, error)
@@ -2600,8 +2624,8 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.Equal(t, binding.RoleRef, updatedBinding.RoleRef)
 	require.Equal(t, binding.Subjects, updatedBinding.Subjects)
 
-	clusterPolicy.Spec.DCGMExporter.EnablePodUID = new(false)
-	clusterPolicy.Spec.DCGMExporter.NativeConfig = nil
+	clusterPolicy.Spec.DCGMExporter.RBAC = nil
+	clusterPolicy.Spec.DCGMExporter.Config = nil
 	clusterPolicy.Spec.DCGMExporter.WebConfig = &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "missing-web-config"},
 		Key:                  "web.yaml",
@@ -2621,7 +2645,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	}
 
 	clusterPolicy.Spec.DCGMExporter.WebConfig = nil
-	clusterPolicy.Spec.DCGMExporter.Args = []string{"--address", "127.0.0.1:9400"}
+	clusterPolicy.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-dra"}
 	for _, reconcile := range []struct {
 		name string
 		fn   func(ClusterPolicyController) (gpuv1.State, error)
@@ -2631,7 +2655,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	} {
 		t.Run(reconcile.name, func(t *testing.T) {
 			state, err := reconcile.fn(controller)
-			require.ErrorContains(t, err, "conflicts with the Operator Service")
+			require.ErrorContains(t, err, "require the GPUCluster DRA exporter")
 			require.Equal(t, gpuv1.NotReady, state)
 		})
 	}
@@ -2662,9 +2686,9 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 
 }
 
-// TestPreProcessNativeExporterRejectsGlobalReservedAnnotation checks that a global Pod annotation
+// TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation checks that a global Pod annotation
 // cannot take over the managed config key.
-func TestPreProcessNativeExporterRejectsGlobalReservedAnnotation(t *testing.T) {
+func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) {
 	const operatorNamespace = "operator"
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{})
 	require.NoError(t, err)
@@ -2689,10 +2713,7 @@ func TestPreProcessNativeExporterRejectsGlobalReservedAnnotation(t *testing.T) {
 				Repository: "nvcr.io/nvidia/k8s",
 				Image:      "dcgm-exporter",
 				Version:    "4.10.0",
-				NativeConfig: &corev1.ConfigMapKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: configMap.Name},
-					Key:                  "exporter.yaml",
-				},
+				Config:     referencedExporterConfig(configMap.Name, "exporter.yaml"),
 			},
 		},
 	}

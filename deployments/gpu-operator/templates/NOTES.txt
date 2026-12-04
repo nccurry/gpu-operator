@@ -1,0 +1,6 @@
+{{- $config := .Values.dcgmExporter.config | default dict -}}
+{{- if or (hasKey $config "create") (hasKey $config "data") }}
+The dcgmExporter.config.create and dcgmExporter.config.data values are deprecated.
+With DCGM Exporter 4.10 or later, configure custom metrics through
+dcgmExporter.config.metrics or an exporter YAML ConfigMap reference.
+{{- end }}

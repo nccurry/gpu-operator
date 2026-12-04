@@ -55,6 +55,9 @@ const (
 	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
 	// HealthPortName is the named port used by the exporter HTTP probes.
 	HealthPortName = "health"
+
+	// PodResourcesSocket is the kubelet socket inside either exporter container.
+	PodResourcesSocket = "/var/lib/kubelet/pod-resources/kubelet.sock"
 )
 
 const (
@@ -69,6 +72,7 @@ const (
 // ConfigOptions contains settings that the Operator owns in exporter config.
 type ConfigOptions struct {
 	MetricsFilePath   string
+	MetricsConfigName string
 	WebConfigFilePath string
 	HostEngine        string
 	HostNetwork       bool
@@ -81,6 +85,15 @@ type ConfigOptions struct {
 
 // RenderConfig returns a v2 exporter configuration file.
 func RenderConfig(options ConfigOptions) ([]byte, error) {
+	config, err := baseConfig(options)
+	if err != nil {
+		return nil, err
+	}
+	return marshalConfig(config)
+}
+
+// baseConfig translates shared workload defaults into exporter YAML settings.
+func baseConfig(options ConfigOptions) (map[string]any, error) {
 	defaults, err := DefaultDeploymentDefaults()
 	if err != nil {
 		return nil, err
@@ -113,21 +126,23 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 		allow = []string{".*"}
 	}
 
+	sources := map[string]any{
+		"kubernetes": map[string]any{"pod_resources_socket": PodResourcesSocket},
+	}
+
 	dcgmSource := map[string]any{}
 	if options.HostEngine != "" {
 		dcgmSource["hostengine"] = options.HostEngine
 	}
-	sources := map[string]any{}
 	if len(dcgmSource) > 0 {
 		sources["dcgm"] = dcgmSource
 	}
-	if options.PodUID || options.PodLabels {
-		sources["kubernetes"] = map[string]any{
-			"pod_uid": options.PodUID,
-			"pod_labels": map[string]any{
-				"enabled": options.PodLabels,
-				"allow":   allow,
-			},
+	if options.PodUID || options.PodLabels || len(options.PodLabelAllow) > 0 {
+		kubernetes := nestedMap(sources, "kubernetes")
+		kubernetes["pod_uid"] = options.PodUID
+		kubernetes["pod_labels"] = map[string]any{
+			"enabled": options.PodLabels,
+			"allow":   allow,
 		}
 	}
 	if options.DRA {
@@ -146,7 +161,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	if options.WebConfigFilePath != "" {
 		server["web_config_file"] = options.WebConfigFilePath
 	}
-	config := map[string]any{
+	return map[string]any{
 		"version": 2,
 		"metrics": []any{
 			map[string]any{
@@ -168,12 +183,13 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 				"listen": metricsListenAddress,
 			},
 		},
-		"server": server,
-	}
-	if len(sources) > 0 {
-		config["sources"] = sources
-	}
+		"server":  server,
+		"sources": sources,
+	}, nil
+}
 
+// marshalConfig formats the config projected from the Pod annotation.
+func marshalConfig(config map[string]any) ([]byte, error) {
 	data, err := yaml.Marshal(config)
 	if err != nil {
 		return nil, fmt.Errorf("marshal dcgm-exporter configuration: %w", err)
@@ -201,13 +217,7 @@ func ValidateConfigAnnotation(config []byte, annotations map[string]string) erro
 }
 
 // SetConfigAnnotation validates and records the configuration projected into the Pod.
-func SetConfigAnnotation(annotations map[string]string, config []byte, external bool) error {
-	if external {
-		if _, exists := annotations[ConfigAnnotation]; exists {
-			return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
-		}
-		return apivalidation.ValidateAnnotations(annotations, field.NewPath("spec", "template", "metadata", "annotations")).ToAggregate()
-	}
+func SetConfigAnnotation(annotations map[string]string, config []byte) error {
 	if err := ValidateConfigAnnotation(config, annotations); err != nil {
 		return err
 	}
@@ -228,14 +238,11 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if spec == nil {
 		return options
 	}
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		options.MetricsFilePath = CustomMetricsFilePath
-	}
 	if spec.WebConfig != nil && spec.WebConfig.Name != "" && spec.WebConfig.Key != "" {
 		options.WebConfigFilePath = WebConfigFilePathForKey(spec.WebConfig.Key)
 	}
-	options.PodUID = PodUIDEnabled(spec)
-	options.PodLabels = PodLabelsEnabled(spec)
+	options.PodUID = spec.IsPodUIDEnabled()
+	options.PodLabels = spec.IsPodLabelsEnabled()
 	options.PodLabelAllow = append([]string(nil), spec.PodLabelAllowlistRegex...)
 	if spec.IsHPCJobMappingEnabled() {
 		options.HPCJobMappingDir = spec.GetHPCJobMappingDirectory()
@@ -244,26 +251,7 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 		}
 	}
 
-	remoteHostEngine := hostEngine
-	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
-		remoteHostEngine = value
-	}
-	if isLoopbackHostEngine(remoteHostEngine) {
-		options.HostNetwork = true
-	}
 	return options
-}
-
-// NativeConfigOptions returns the checks needed to match a user's config to its Pod.
-func (options ConfigOptions) NativeConfigOptions() NativeConfigOptions {
-	return NativeConfigOptions{
-		HostNetwork:          options.HostNetwork,
-		RequireHostEngine:    options.HostEngine != "",
-		DRA:                  options.DRA,
-		CustomMetricsEnabled: options.MetricsFilePath == CustomMetricsFilePath,
-		HPCJobMappingDir:     options.HPCJobMappingDir,
-		WebConfigFilePath:    options.WebConfigFilePath,
-	}
 }
 
 // PodUIDEnabled returns whether the effective exporter settings enable pod UID enrichment.
