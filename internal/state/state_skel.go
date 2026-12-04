@@ -89,7 +89,7 @@ func newStateSkel(
 // renderObjects renders the state's manifests with the given templating data.
 func (s *stateSkel) renderObjects(ctx context.Context, data any) ([]*unstructured.Unstructured, error) {
 	logger := log.FromContext(ctx)
-	logger.V(consts.LogLevelDebug).Info("Rendering objects", "State:", s.name, "data", data)
+	logger.V(consts.LogLevelDebug).Info("Rendering objects", "State:", s.name)
 
 	objs, err := s.renderer.RenderObjects(&render.TemplatingData{Data: data})
 	if err != nil {
