@@ -101,6 +101,16 @@ For GPUCluster workload attribution, set `sources.dra.mode: kubernetes` and set 
 
 The existing `dcgmExporter.config` field still selects the custom metrics CSV. When using a custom CSV with native configuration, keep that selector enabled and set the metrics file path to `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv` in the native file. On `ClusterPolicy`, native Pod UID or label enrichment also requires the matching `dcgmExporter.enablePodUID` or `dcgmExporter.enablePodLabels` opt-in; configure the label allowlist as needed.
 
+Put the exporter web policy and referenced certificates in a Secret in the GPU
+Operator namespace. Select the web policy key with `dcgmExporter.webConfig`.
+Secret keys such as `tls.crt` and `tls.key` are mounted alongside the policy in
+`/etc/dcgm-exporter/operator/web-config`. Use those mounted paths in the policy.
+
+If you also supply `nativeConfig`, set `server.web_config_file` to the selected
+web policy key's full mounted path. Otherwise, the Operator adds that path to
+the generated config. Any web config flag or environment override must use the
+same path.
+
 To scrape an exporter configured for HTTPS, set the Prometheus client options in `dcgmExporter.serviceMonitor`. For authenticated scraping, configure TLS with a certificate and key and enable Basic Authentication in the exporter web policy before setting the ServiceMonitor credentials. The Operator creates this ServiceMonitor in its namespace, so put its referenced CA and credential Secret keys in that namespace:
 
 ```yaml
@@ -121,8 +131,6 @@ spec:
           name: dcgm-exporter-scrape
           key: password
 ```
-
-When using exporter web TLS, put the web configuration and its certificate keys in a Secret in the GPU Operator namespace, and select the web configuration key with `dcgmExporter.webConfig`. The selected key is mounted at `/etc/dcgm-exporter/operator/web-config/<key>`; sibling Secret keys are mounted in the same directory, so reference certificate files there from the web configuration. For example, Secret keys `tls.crt` and `tls.key` are available at `/etc/dcgm-exporter/operator/web-config/tls.crt` and `/etc/dcgm-exporter/operator/web-config/tls.key`. Set `server.web_config_file` in the native file to the selected key's full path. If a web-config flag or environment variable is supplied, it must select the same path.
 
 The web-config Secret is mounted into the exporter Pod. The Operator validates its selected key but does not grant the exporter API access to Secrets. Prometheus reads ServiceMonitor CA and BasicAuth references; the Operator does not mount or read those scrape credentials. Either ServiceMonitor option selects HTTPS for the scraper. Configure TLS separately in the exporter web policy. If `tlsConfig` is omitted, Prometheus keeps normal certificate verification enabled.
 
