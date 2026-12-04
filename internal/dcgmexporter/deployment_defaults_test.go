@@ -82,10 +82,18 @@ func TestApplyDeploymentDefaults(t *testing.T) {
 	assert.Equal(t, defaults.ReadinessProbe, container.ReadinessProbe)
 	assert.Empty(t, container.StartupProbe.HTTPGet.Host)
 
+	podNetworkProbe := container.StartupProbe
 	require.NoError(t, ApplyDeploymentDefaults(&container, true))
 	assert.Equal(t, "127.0.0.1", container.StartupProbe.HTTPGet.Host)
 	assert.Equal(t, "127.0.0.1", container.LivenessProbe.HTTPGet.Host)
 	assert.Equal(t, "127.0.0.1", container.ReadinessProbe.HTTPGet.Host)
+
+	fresh, err := DefaultDeploymentDefaults()
+	require.NoError(t, err)
+	assert.Empty(t, podNetworkProbe.HTTPGet.Host)
+	for _, probe := range []*corev1.Probe{fresh.StartupProbe, fresh.LivenessProbe, fresh.ReadinessProbe} {
+		assert.Empty(t, probe.HTTPGet.Host)
+	}
 
 	require.NoError(t, ApplyDeploymentDefaults(&container, false))
 	assert.Empty(t, container.StartupProbe.HTTPGet.Host)

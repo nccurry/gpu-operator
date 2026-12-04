@@ -71,12 +71,30 @@ class DeploymentDefaultsTest(unittest.TestCase):
     def test_rejects_incompatible_or_unexpected_fields(self):
         """Fail the update when the chart changes the listener contract or adds unrelated settings."""
         cases = [
-            ("wrong health listener", self.config["server"], "listen_health", ":9501", "config and container health ports"),
-            ("wrong Service target", self.service_port, "targetPort", "health", "Service targetPort"),
-            ("wrong probe path", self.container["readinessProbe"]["httpGet"], "path", "/metrics", "chart readinessProbe"),
-            ("extra port", self.container, "ports", self.container["ports"] + [{"name": "other", "containerPort": 9402}], "only the metrics and health ports"),
-            ("host port", self.container["ports"][0], "hostPort", 9400, "only name, containerPort and protocol"),
-            ("probe headers", self.container["startupProbe"]["httpGet"], "httpHeaders", [], "may only set its HTTP path"),
+            (
+                "wrong health listener", self.config["server"], "listen_health",
+                ":9501", "config and container health ports",
+            ),
+            (
+                "wrong Service target", self.service_port, "targetPort",
+                "health", "Service targetPort",
+            ),
+            (
+                "wrong probe path", self.container["readinessProbe"]["httpGet"], "path",
+                "/metrics", "chart readinessProbe",
+            ),
+            (
+                "extra port", self.container, "ports",
+                self.container["ports"] + [{"name": "other", "containerPort": 9402}], "only the metrics and health ports",
+            ),
+            (
+                "host port", self.container["ports"][0], "hostPort",
+                9400, "only name, containerPort and protocol",
+            ),
+            (
+                "probe headers", self.container["startupProbe"]["httpGet"], "httpHeaders",
+                [], "may only set its HTTP path",
+            ),
         ]
         for description, mapping, key, value, error in cases:
             with self.subTest(description):
