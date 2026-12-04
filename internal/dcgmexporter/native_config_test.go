@@ -169,10 +169,11 @@ func TestResolveWebConfig(t *testing.T) {
 
 func TestValidateNativeConfig(t *testing.T) {
 	tests := []struct {
-		name    string
-		config  string
-		options NativeConfigOptions
-		wantErr string
+		name              string
+		config            string
+		options           NativeConfigOptions
+		wantErr           string
+		wantKubernetesAPI bool
 	}{
 		{name: "valid defaults", config: validNativeConfig},
 		{
@@ -269,7 +270,7 @@ func TestValidateNativeConfig(t *testing.T) {
 			options: NativeConfigOptions{WebConfigFilePath: WebConfigFilePathForKey("web.yaml")},
 		},
 		{
-			name:    "DRA source unavailable in ClusterPolicy",
+			name:    "DRA enrichment requires a source",
 			config:  replaceOnce(validNativeConfig, "      dra: false", "      dra: auto"),
 			wantErr: "DRA enrichment without an available DRA source",
 		},
@@ -299,8 +300,9 @@ func TestValidateNativeConfig(t *testing.T) {
 			wantErr: "HPC job enrichment without a mounted HPC job mapping source",
 		},
 		{
-			name:   "Kubernetes source requests API access",
-			config: replaceOnce(validNativeConfig, "server:\n", "sources:\n  kubernetes:\n    pod_uid: true\nserver:\n"),
+			name:              "Kubernetes source requests API access",
+			config:            replaceOnce(validNativeConfig, "server:\n", "sources:\n  kubernetes:\n    pod_uid: true\nserver:\n"),
+			wantKubernetesAPI: true,
 		},
 		{
 			name: "loopback hostengine requires explicit host network opt-in",
@@ -335,9 +337,7 @@ func TestValidateNativeConfig(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if strings.Contains(test.name, "Kubernetes source") {
-				assert.True(t, features.KubernetesAPI)
-			}
+			assert.Equal(t, test.wantKubernetesAPI, features.KubernetesAPI)
 		})
 	}
 }
