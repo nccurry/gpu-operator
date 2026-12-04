@@ -1051,17 +1051,6 @@ func setNRIPluginAnnotation(o *metav1.ObjectMeta, cdiConfig *gpuv1.CDIConfigSpec
 }
 
 func TransformDCGMExporterService(obj *corev1.Service, config *gpuv1.ClusterPolicySpec) error {
-	metricsServicePortCount := 0
-	for i := range obj.Spec.Ports {
-		if obj.Spec.Ports[i].Name != "gpu-metrics" {
-			continue
-		}
-		obj.Spec.Ports[i].TargetPort = intstr.FromString(dcgmexporter.MetricsPortName)
-		metricsServicePortCount++
-	}
-	if metricsServicePortCount != 1 {
-		return fmt.Errorf("expected one dcgm-exporter Service port named gpu-metrics, got %d", metricsServicePortCount)
-	}
 	if len(config.DCGMExporter.Annotations) > 0 {
 		if obj.Annotations == nil {
 			obj.Annotations = make(map[string]string)
