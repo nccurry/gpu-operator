@@ -238,6 +238,15 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
+	s := newTestDCGMExporterState(t, false)
+	spec := &nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+		WebConfig: &corev1.SecretKeySelector{},
+	}
+	_, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
+	require.ErrorContains(t, err, "require an exporter image tagged 4.10.0 or later")
+}
 func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	webSelector := &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-web-v1"},

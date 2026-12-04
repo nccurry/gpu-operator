@@ -2441,6 +2441,14 @@ func findVolumeMount(t *testing.T, mounts []corev1.VolumeMount, name string) cor
 	return corev1.VolumeMount{}
 }
 
+func TestTransformDCGMExporterLegacyPinRejectsNativeConfig(t *testing.T) {
+	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+		NativeConfig: &corev1.ConfigMapKeySelector{},
+	}}
+	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+	require.ErrorContains(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{}), "require an exporter image tagged 4.10.0 or later")
+}
 func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	spec := gpuv1.DCGMExporterSpec{
 		Repository:   "nvcr.io/nvidia/cloud-native",
