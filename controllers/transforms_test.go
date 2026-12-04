@@ -2562,17 +2562,16 @@ func TestTransformDCGMExporterConfigOverlayAndWebConfig(t *testing.T) {
 	})
 }
 
-// TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn checks that a native loopback
+// TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn checks that an exporter loopback
 // host engine requires an explicit host networking choice.
 func TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
-	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{HostEngine: "localhost:5555", HostNetwork: true})
-	require.NoError(t, err)
+	const configYAML = "sources: {dcgm: {hostengine: localhost:5555}}"
 
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "loopback-config", Namespace: "operator"},
 		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": string(configBytes)},
+		Data:       map[string]string{"exporter.yaml": configYAML},
 	}
 
 	scheme := runtime.NewScheme()

@@ -31,9 +31,18 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
+// renderConfigFixture renders the base config for focused default tests.
+func renderConfigFixture(options ConfigOptions) ([]byte, error) {
+	config, err := baseConfig(options)
+	if err != nil {
+		return nil, err
+	}
+	return marshalConfig(config)
+}
+
 // TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{})
+	configYAML, err := renderConfigFixture(ConfigOptions{})
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
@@ -60,7 +69,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 // TestRenderConfigUsesOperatorInputs checks that the generated file includes the settings
 // selected by the Operator.
 func TestRenderConfigUsesOperatorInputs(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{
+	configYAML, err := renderConfigFixture(ConfigOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
 		HostEngine:       "nvidia-dcgm:5555",
 		HostNetwork:      true,
@@ -96,7 +105,7 @@ func TestRenderConfigUsesWebConfigSecretPath(t *testing.T) {
 		Key:                  "web.yaml",
 	}}
 	options := ConfigOptionsFromSpec(spec, "", false, false)
-	configYAML, err := RenderConfig(options)
+	configYAML, err := renderConfigFixture(options)
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
@@ -164,9 +173,11 @@ func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.wantUID, PodUIDEnabled(&test.spec))
-			assert.Equal(t, test.wantLabel, PodLabelsEnabled(&test.spec))
-			assert.Equal(t, test.wantUID || test.wantLabel, PodMetadataEnabled(&test.spec))
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.9.0", &test.spec, "", false)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantUID, resolved.Options.PodUID)
+			assert.Equal(t, test.wantLabel, resolved.Options.PodLabels)
+			assert.Equal(t, test.wantUID || test.wantLabel, resolved.ReadPods)
 		})
 	}
 }

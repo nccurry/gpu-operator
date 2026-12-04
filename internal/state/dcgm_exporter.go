@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -121,7 +120,7 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 	}
 
 	// Ownership can change between the lookup and delete.
-	err = s.client.Delete(ctx, monitor, client.Preconditions{ResourceVersion: ptr.To(monitor.GetResourceVersion())})
+	err = s.client.Delete(ctx, monitor, client.Preconditions{ResourceVersion: new(monitor.GetResourceVersion())})
 	if meta.IsNoMatchError(err) {
 		return nil
 	}

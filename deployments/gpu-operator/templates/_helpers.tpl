@@ -132,6 +132,7 @@ Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
 {{- end -}}
 {{- end -}}
 
+{{- /* Check the name before rendering the legacy metrics ConfigMap. */ -}}
 {{- define "gpu-operator.validate-exporter-csv-name" -}}
 {{- if and (hasKey . "name") (ne .name nil) -}}
 {{- if not (kindIs "string" .name) -}}
