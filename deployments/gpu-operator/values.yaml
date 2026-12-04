@@ -55,6 +55,7 @@ daemonsets:
     # can be specified either as number or percentage of nodes. Default 1.
     maxUnavailable: "1"
   # Optional Pod security context for ClusterPolicy operands and the GPUCluster exporter.
+  # Container security settings still apply.
   # Example (SELinux):
   # podSecurityContext:
   #   seLinuxOptions:
