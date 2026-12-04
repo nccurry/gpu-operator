@@ -215,7 +215,7 @@ func SetConfigAnnotation(annotations map[string]string, config []byte, external 
 	return nil
 }
 
-// ConfigOptionsFromSpec maps supported Operator fields into the shared v2 config.
+// ConfigOptionsFromSpec reads Operator settings shared by both exporter modes.
 // Legacy args and environment variables remain on the container and keep their
 // exporter-defined precedence.
 func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, dra bool) ConfigOptions {

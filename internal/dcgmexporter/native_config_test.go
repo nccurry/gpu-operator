@@ -108,8 +108,7 @@ func TestResolveNativeConfig(t *testing.T) {
 	resolved, err := ResolveNativeConfig(context.Background(), reader, "operator", selector, NativeConfigOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, resolved)
-	assert.Equal(t, selector.Name, resolved.Name)
-	assert.Equal(t, selector.Key, resolved.Key)
+	assert.False(t, resolved.KubernetesAPI)
 
 	otherNamespace := "other"
 	_, err = ResolveNativeConfig(context.Background(), reader, otherNamespace, selector, NativeConfigOptions{})
@@ -200,12 +199,12 @@ func TestValidateNativeConfig(t *testing.T) {
 		{
 			name:    "metrics listener conflicts with Service",
 			config:  replaceOnce(validNativeConfig, "listen: :9400", "listen: 127.0.0.1:9400"),
-			wantErr: "must define a Prometheus output that uses a wildcard address on port 9400",
+			wantErr: "must define exactly one output, a Prometheus output that uses a wildcard address on port 9400",
 		},
 		{
 			name:    "metrics port conflicts with Service",
 			config:  replaceOnce(validNativeConfig, "listen: :9400", "listen: :9500"),
-			wantErr: "must define a Prometheus output that uses a wildcard address on port 9400",
+			wantErr: "must define exactly one output, a Prometheus output that uses a wildcard address on port 9400",
 		},
 		{
 			name:   "named Prometheus output on Service port",
@@ -226,7 +225,7 @@ func TestValidateNativeConfig(t *testing.T) {
 		{
 			name:    "multiple outputs are unsupported",
 			config:  replaceOnce(validNativeConfig, "  prometheus:\n", "  extra: {type: prometheus}\n  prometheus:\n"),
-			wantErr: "must define a Prometheus output",
+			wantErr: "must define exactly one output, a Prometheus output",
 		},
 		{
 			name:    "health port conflicts with probes",
@@ -336,7 +335,7 @@ func TestValidateNativeConfig(t *testing.T) {
 		{
 			name:    "native listener rejects Kubernetes variable expansion",
 			config:  replaceOnce(validNativeConfig, "listen: :9400", "listen: $(ADDR):9400"),
-			wantErr: "must define a Prometheus output that uses a wildcard address on port 9400",
+			wantErr: "must define exactly one output, a Prometheus output that uses a wildcard address on port 9400",
 		},
 	}
 

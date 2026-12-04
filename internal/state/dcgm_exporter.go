@@ -108,7 +108,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		return nil, err
 	}
 
-	var nativeConfig *dcgmexporter.NativeConfigReference
+	var nativeConfig *dcgmexporter.NativeConfigFeatures
 	if spec.NativeConfig != nil {
 		nativeConfig, err = dcgmexporter.ResolveNativeConfig(ctx, s.client, s.namespace, spec.NativeConfig, resolved.Options.NativeConfigOptions())
 		if err != nil {
@@ -157,9 +157,6 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
-	}
-	if nativeConfig != nil {
-
 	}
 	if webConfig != nil {
 		volume, mount := webConfig.Volume(), dcgmexporter.WebConfigVolumeMount()
