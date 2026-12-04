@@ -241,7 +241,7 @@ func TestValidateNativeConfig(t *testing.T) {
 			name:   "selected custom CSV must be referenced",
 			config: validNativeConfig,
 			options: NativeConfigOptions{
-				MetricsConfigName: "metrics-v1",
+				CustomMetricsEnabled: true,
 			},
 			wantErr: "must reference the mounted custom metrics file",
 		},
@@ -249,7 +249,7 @@ func TestValidateNativeConfig(t *testing.T) {
 			name:   "custom CSV path with selected ConfigMap",
 			config: replaceOnce(validNativeConfig, DefaultMetricsFilePath, CustomMetricsFilePath),
 			options: NativeConfigOptions{
-				MetricsConfigName: "metrics-v1",
+				CustomMetricsEnabled: true,
 			},
 		},
 		{
@@ -352,9 +352,9 @@ func TestValidateNativeConfigAcceptsSharedDRAConfiguration(t *testing.T) {
 	require.NoError(t, err)
 
 	features, err := ValidateNativeConfig(config, NativeConfigOptions{
-		DRA:               true,
-		MetricsConfigName: "metrics-v1",
-		HPCJobMappingDir:  "/var/lib/jobs",
+		DRA:                  true,
+		CustomMetricsEnabled: true,
+		HPCJobMappingDir:     "/var/lib/jobs",
 	})
 	require.NoError(t, err)
 	assert.True(t, features.KubernetesAPI)

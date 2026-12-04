@@ -34,12 +34,12 @@ import (
 
 // NativeConfigOptions describes Operator-managed facilities available to a native config.
 type NativeConfigOptions struct {
-	HostNetwork       bool
-	RequireHostEngine bool
-	DRA               bool
-	MetricsConfigName string
-	HPCJobMappingDir  string
-	WebConfigFilePath string
+	HostNetwork          bool
+	RequireHostEngine    bool
+	DRA                  bool
+	CustomMetricsEnabled bool
+	HPCJobMappingDir     string
+	WebConfigFilePath    string
 }
 
 // NativeConfigFeatures describes workload facilities requested by a native config.
@@ -215,7 +215,7 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 		return features, fmt.Errorf("dcgmExporter.nativeConfig.server.listen_health must bind the Operator health port %d for the selected networking mode", healthPort)
 	}
 
-	if err := validateNativeMetricsFiles(config, options.MetricsConfigName != ""); err != nil {
+	if err := validateNativeMetricsFiles(config, options.CustomMetricsEnabled); err != nil {
 		return features, err
 	}
 

@@ -1907,7 +1907,7 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 			WebConfigFilePath: options.WebConfigFilePath,
 		}
 		if config.DCGMExporter.MetricsConfig != nil {
-			nativeOptions.MetricsConfigName = config.DCGMExporter.MetricsConfig.Name
+			nativeOptions.CustomMetricsEnabled = config.DCGMExporter.MetricsConfig.Name != ""
 		}
 		nativeConfig, err = dcgmexporter.ResolveNativeConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.NativeConfig, nativeOptions)
 		if err != nil {

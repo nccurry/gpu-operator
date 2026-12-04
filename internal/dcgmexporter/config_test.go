@@ -445,3 +445,9 @@ func firstMetric(t *testing.T, config map[string]any) map[string]any {
 	require.NotEmpty(t, metrics)
 	return metrics[0].(map[string]any)
 }
+
+func TestExternalConfigAnnotationSizeAndSyntax(t *testing.T) {
+	require.ErrorContains(t, SetConfigAnnotation(map[string]string{"example.com/annotation": strings.Repeat("x", 262145)}, nil, true), "Too long")
+	require.Error(t, SetConfigAnnotation(map[string]string{"invalid annotation key": "value"}, nil, true))
+	require.NoError(t, SetConfigAnnotation(map[string]string{"example.com/annotation": "value"}, nil, true))
+}

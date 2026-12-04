@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -203,7 +204,7 @@ func SetConfigAnnotation(annotations map[string]string, config []byte, external 
 		if _, exists := annotations[ConfigAnnotation]; exists {
 			return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
 		}
-		return nil
+		return apivalidation.ValidateAnnotations(annotations, field.NewPath("spec", "template", "metadata", "annotations")).ToAggregate()
 	}
 	if err := ValidateConfigAnnotation(config, annotations); err != nil {
 		return err

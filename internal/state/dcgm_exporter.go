@@ -117,12 +117,12 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	var nativeConfig *dcgmexporter.NativeConfigReference
 	if spec.NativeConfig != nil {
 		nativeOptions := dcgmexporter.NativeConfigOptions{
-			HostNetwork:       configOptions.HostNetwork,
-			RequireHostEngine: configOptions.HostEngine != "",
-			DRA:               true,
-			MetricsConfigName: metricsConfigName,
-			HPCJobMappingDir:  configOptions.HPCJobMappingDir,
-			WebConfigFilePath: configOptions.WebConfigFilePath,
+			HostNetwork:          configOptions.HostNetwork,
+			RequireHostEngine:    configOptions.HostEngine != "",
+			DRA:                  true,
+			CustomMetricsEnabled: metricsConfigName != "",
+			HPCJobMappingDir:     configOptions.HPCJobMappingDir,
+			WebConfigFilePath:    configOptions.WebConfigFilePath,
 		}
 		nativeConfig, err = dcgmexporter.ResolveNativeConfig(ctx, s.client, s.namespace, spec.NativeConfig, nativeOptions)
 		if err != nil {
