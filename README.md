@@ -60,7 +60,7 @@ Custom metrics ConfigMaps continue to use the `dcgm-metrics.csv` key. The file i
 
 ### Native configuration and secure scraping
 
-On images tagged 4.10.0 or later, use `dcgmExporter.nativeConfig` to select a complete v2 configuration from an immutable ConfigMap in the GPU Operator namespace. Use a new ConfigMap name for each revision; changing the reference rolls the exporter Pods.
+Both `dcgmExporter.nativeConfig` and `dcgmExporter.webConfig` require a version tag for exporter 4.10.0 or later. Use `dcgmExporter.nativeConfig` to select a complete v2 configuration from an immutable ConfigMap in the GPU Operator namespace. Use a new ConfigMap name for each revision; changing the reference updates the exporter Pod template. If the DaemonSet uses `OnDelete`, replace the exporter Pods to apply the new template.
 
 ```yaml
 apiVersion: v1

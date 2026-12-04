@@ -59,6 +59,7 @@ spec:
     #   name: dcgm-exporter-web-config-v1
     #   key: web-config.yaml
     # serviceMonitor:
+    #   enabled: true
     #   tlsConfig:
     #     ca:
     #       secret:
