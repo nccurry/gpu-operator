@@ -1876,7 +1876,11 @@ func resolveClusterPolicyExporter(image string, config *gpuv1.ClusterPolicySpec)
 }
 
 // resolveClusterPolicyDCGMExporterConfig loads the files referenced by the exporter spec.
-func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n ClusterPolicyController, resolved dcgmexporter.ResolvedConfig) (*dcgmexporter.NativeConfigReference, *dcgmexporter.WebConfigReference, error) {
+func resolveClusterPolicyDCGMExporterConfig(
+	config *gpuv1.ClusterPolicySpec,
+	n ClusterPolicyController,
+	resolved dcgmexporter.ResolvedConfig,
+) (*dcgmexporter.NativeConfigFeatures, *dcgmexporter.WebConfigReference, error) {
 	webConfig, err := dcgmexporter.ResolveWebConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.WebConfig)
 	if err != nil {
 		return nil, nil, err
@@ -1886,11 +1890,14 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 		return nil, webConfig, nil
 	}
 
-	nativeConfig, err := dcgmexporter.ResolveNativeConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.NativeConfig, resolved.Options.NativeConfigOptions())
+	nativeConfig, err := dcgmexporter.ResolveNativeConfig(
+		n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.NativeConfig,
+		resolved.Options.NativeConfigOptions(),
+	)
 	if err != nil {
 		return nil, nil, err
 	}
-	if nativeConfig.Features.KubernetesAPI && !isRBACEnabled("nvidia-dcgm-exporter-read-pods", config) {
+	if nativeConfig.KubernetesAPI && !isRBACEnabled("nvidia-dcgm-exporter-read-pods", config) {
 		return nil, nil, fmt.Errorf("dcgmExporter.nativeConfig requests Kubernetes pod metadata; enable dcgmExporter.enablePodUID or dcgmExporter.enablePodLabels (or the equivalent pod metadata environment setting) to grant the existing read-pods permission")
 	}
 
