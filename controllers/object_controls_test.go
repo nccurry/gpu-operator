@@ -2630,8 +2630,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.Equal(t, updatedRole.Rules, retainedRole.Rules)
 	require.Equal(t, updatedBinding.RoleRef, retainedBinding.RoleRef)
 	require.Equal(t, updatedBinding.Subjects, retainedBinding.Subjects)
-	clusterPolicy.Spec.DCGMExporter.NativeConfig = nil
-	clusterPolicy.Spec.DCGMExporter.EnablePodUID = nil
+	clusterPolicy.Spec.DCGMExporter.Args = nil
 	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{dcgmexporter.ConfigAnnotation: "reserved"}
 	_, err = ClusterRole(controller)
 	require.ErrorContains(t, err, "reserved")
@@ -2657,6 +2656,7 @@ func TestPreProcessNativeExporterRejectsGlobalReservedAnnotation(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	policy := &gpuv1.ClusterPolicy{
 		Spec: gpuv1.ClusterPolicySpec{
+			DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)},
 			Daemonsets: gpuv1.DaemonsetsSpec{
 				Annotations: map[string]string{dcgmexporter.ConfigAnnotation: "user-value"},
 			},
