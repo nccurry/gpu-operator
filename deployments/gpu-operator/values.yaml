@@ -419,9 +419,9 @@ dcgmExporter:
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
 
   # Reference a complete v2 exporter configuration. The named ConfigMap must be
-  # immutable and in the Operator namespace. Use a new name for each config revision;
-  # changing this reference rolls the exporter Pods. The existing `config` setting
-  # above continues to select only the custom metrics CSV.
+  # immutable and in the Operator namespace. Use a new name for each config revision.
+  # Changing the reference updates the Pod template. With OnDelete, replace the
+  # exporter Pods to apply it. The `config` setting selects the custom metrics CSV.
   nativeConfig:
     name: ""
     key: ""
