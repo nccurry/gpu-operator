@@ -65,7 +65,10 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 		if len(overlay) != 0 || selector != nil || spec.WebConfig != nil {
 			return ResolvedConfig{}, fmt.Errorf("dcgmExporter.config v2 options and dcgmExporter.webConfig require an exporter image tagged 4.10.0 or later")
 		}
-		resolved := resolveLegacyConfig(options, spec)
+		resolved, err := resolveLegacyConfig(options, spec)
+		if err != nil {
+			return ResolvedConfig{}, err
+		}
 		resolved.ReadPods = readPods || resolved.Options.PodUID || resolved.Options.PodLabels
 		resolved.ConfigMapData = usesConfigMapData(resolved.configMapDataSelector())
 		return resolved, nil
@@ -93,7 +96,9 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 		return ResolvedConfig{}, err
 	}
 	resolved := ResolvedConfig{Options: options, WebConfig: webConfig, ReadPods: readPods}
-	resolved.protectOptions(spec, metricsPort)
+	if err := resolved.protectOptions(spec, metricsPort); err != nil {
+		return ResolvedConfig{}, err
+	}
 	resolved.ReadPods = resolved.ReadPods || resolved.enrichesPods()
 	configMapData := resolved.configMapDataSelector()
 	if usesConfigMapData(configMapData) {
