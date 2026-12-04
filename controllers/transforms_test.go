@@ -2493,7 +2493,7 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 		Name: "dcgm-exporter",
 		Env:  []corev1.EnvVar{{Name: "CUSTOM_SETTING", Value: "kept"}},
 	}).DaemonSet
-	clusterPolicySpec := &gpuv1.ClusterPolicySpec{DCGMExporter: spec}
+	clusterPolicySpec := &gpuv1.ClusterPolicySpec{DCGMExporter: spec, DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)}}
 
 	require.NoError(t, TransformDCGMExporter(daemonSet, clusterPolicySpec, controller))
 
