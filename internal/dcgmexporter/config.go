@@ -197,6 +197,21 @@ func ValidateConfigAnnotation(config []byte, annotations map[string]string) erro
 	return nil
 }
 
+// SetConfigAnnotation validates and records the configuration projected into the Pod.
+func SetConfigAnnotation(annotations map[string]string, config []byte, external bool) error {
+	if external {
+		if _, exists := annotations[ConfigAnnotation]; exists {
+			return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
+		}
+		return nil
+	}
+	if err := ValidateConfigAnnotation(config, annotations); err != nil {
+		return err
+	}
+	annotations[ConfigAnnotation] = string(config)
+	return nil
+}
+
 // ConfigOptionsFromSpec maps supported Operator fields into the shared v2 config.
 // Legacy args and environment variables remain on the container and keep their
 // exporter-defined precedence.

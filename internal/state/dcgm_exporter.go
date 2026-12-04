@@ -119,6 +119,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	if spec.NativeConfig != nil {
 		nativeOptions := dcgmexporter.NativeConfigOptions{
 			HostNetwork:       configOptions.HostNetwork,
+			RequireHostEngine: configOptions.HostEngine != "",
 			DRA:               true,
 			MetricsConfigName: metricsConfigName,
 			HPCJobMappingDir:  configOptions.HPCJobMappingDir,
@@ -146,18 +147,17 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	case !dedicatedHealth:
 		env = dcgmexporter.LegacyEnv(configOptions, env)
 	case nativeConfig != nil:
-		if _, exists := podAnnotations[dcgmexporter.ConfigAnnotation]; exists {
-			return nil, fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", dcgmexporter.ConfigAnnotation)
+		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, nil, true); err != nil {
+			return nil, err
 		}
 	default:
 		generatedConfig, err := dcgmexporter.RenderConfig(configOptions)
 		if err != nil {
 			return nil, err
 		}
-		if err := dcgmexporter.ValidateConfigAnnotation(generatedConfig, podAnnotations); err != nil {
+		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, generatedConfig, false); err != nil {
 			return nil, err
 		}
-		podAnnotations[dcgmexporter.ConfigAnnotation] = string(generatedConfig)
 	}
 
 	serviceType := "ClusterIP"

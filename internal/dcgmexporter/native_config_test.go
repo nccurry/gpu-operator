@@ -374,3 +374,15 @@ func TestValidateNativeConfigAcceptsSharedDRAConfiguration(t *testing.T) {
 func replaceOnce(value, old, replacement string) string {
 	return strings.Replace(value, old, replacement, 1)
 }
+
+func TestNativeConfigRequiresRemoteHostEngineWhenStandaloneEnabled(t *testing.T) {
+	config, err := RenderConfig(ConfigOptions{})
+	require.NoError(t, err)
+	_, err = ValidateNativeConfig(config, NativeConfigOptions{RequireHostEngine: true})
+	require.ErrorContains(t, err, "must select a DCGM host engine when standalone DCGM is enabled")
+
+	config, err = RenderConfig(ConfigOptions{HostEngine: "nvidia-dcgm:5555"})
+	require.NoError(t, err)
+	_, err = ValidateNativeConfig(config, NativeConfigOptions{RequireHostEngine: true})
+	require.NoError(t, err)
+}

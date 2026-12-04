@@ -35,6 +35,7 @@ import (
 // NativeConfigOptions describes Operator-managed facilities available to a native config.
 type NativeConfigOptions struct {
 	HostNetwork       bool
+	RequireHostEngine bool
 	DRA               bool
 	MetricsConfigName string
 	HPCJobMappingDir  string
@@ -201,7 +202,11 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 		return features, fmt.Errorf("dcgmExporter.nativeConfig.server.web_config_file requires dcgmExporter.webConfig")
 	}
 
-	if nativeConfigUsesLoopbackHostEngine(config) && !options.HostNetwork {
+	hostEngine, _ := nestedMap(nestedMap(config, "sources"), "dcgm")["hostengine"].(string)
+	if options.RequireHostEngine && strings.TrimSpace(hostEngine) == "" {
+		return features, fmt.Errorf("dcgmExporter.nativeConfig.sources.dcgm.hostengine must select a DCGM host engine when standalone DCGM is enabled")
+	}
+	if isLoopbackHostEngine(hostEngine) && !options.HostNetwork {
 		return features, fmt.Errorf("dcgmExporter.nativeConfig uses a loopback hostengine; set dcgmExporter.hostNetwork=true to enable host networking")
 	}
 	healthListen, ok := server["listen_health"].(string)
@@ -381,13 +386,6 @@ func settingEnabled(value any) bool {
 	default:
 		return false
 	}
-}
-
-func nativeConfigUsesLoopbackHostEngine(config map[string]any) bool {
-	sources := nestedMap(config, "sources")
-	dcgm := nestedMap(sources, "dcgm")
-	hostEngine, _ := dcgm["hostengine"].(string)
-	return isLoopbackHostEngine(hostEngine)
 }
 
 // ValidateLegacyConfig rejects selectors that use the Operator-managed version 2 config.

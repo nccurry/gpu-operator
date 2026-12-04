@@ -138,9 +138,9 @@ spec:
       - name: {{ .ConfigVolumeName }}
         {{- if .NativeConfigName }}
         configMap:
-          name: {{ .NativeConfigName }}
+          name: {{ .NativeConfigName | quote }}
           items:
-          - key: {{ .NativeConfigKey }}
+          - key: {{ .NativeConfigKey | quote }}
             path: {{ .ConfigFileName }}
         {{- else }}
         downwardAPI:
@@ -153,7 +153,7 @@ spec:
       {{- if .WebConfigSecretName }}
       - name: dcgm-exporter-web-config
         secret:
-          secretName: {{ .WebConfigSecretName }}
+          secretName: {{ .WebConfigSecretName | quote }}
           defaultMode: 288
       {{- end }}
       - name: pod-gpu-resources

@@ -2421,7 +2421,8 @@ func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
 		Spec: gpuv1.ClusterPolicySpec{
 			DCGMExporter: gpuv1.DCGMExporterSpec{
-				Enabled: new(true),
+				Enabled:    new(true),
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
 				NativeConfig: &corev1.ConfigMapKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: "mutable-exporter-config"},
 					Key:                  "exporter.yaml",
@@ -2515,6 +2516,7 @@ func TestDCGMExporterNativePodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	clusterPolicy := &gpuv1.ClusterPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
 		Spec: gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
+			Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
 			NativeConfig: &corev1.ConfigMapKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: configMap.Name},
 				Key:                  "exporter.yaml",

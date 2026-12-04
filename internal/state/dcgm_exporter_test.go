@@ -249,13 +249,13 @@ func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
 }
 func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	webSelector := &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-web-v1"},
+		LocalObjectReference: corev1.LocalObjectReference{Name: "123"},
 		Key:                  "web-config.yaml",
 	}
 	spec := &nvidiav1.DCGMExporterSpec{
 		NativeConfig: &corev1.ConfigMapKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-config-v1"},
-			Key:                  "custom-exporter.yaml",
+			Key:                  "true",
 		},
 		WebConfig: webSelector,
 	}

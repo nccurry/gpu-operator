@@ -481,8 +481,15 @@ func validateNativeDCGMExporterBeforeRBACMutation(n ClusterPolicyController) err
 	if err != nil {
 		return err
 	}
-	_, _, _, _, err = resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n, dcgmexporter.UsesDedicatedHealth(image))
-	return err
+	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(image)
+	exporterConfig, _, nativeConfig, _, err := resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n, dedicatedHealth)
+	if err != nil || !dedicatedHealth {
+		return err
+	}
+	annotations := make(map[string]string, len(n.singleton.Spec.Daemonsets.Annotations)+len(n.singleton.Spec.DCGMExporter.Annotations)+1)
+	maps.Copy(annotations, n.singleton.Spec.DCGMExporter.Annotations)
+	maps.Copy(annotations, n.singleton.Spec.Daemonsets.Annotations)
+	return dcgmexporter.SetConfigAnnotation(annotations, exporterConfig, nativeConfig != nil)
 }
 
 // ClusterRole creates ClusterRole resource
@@ -1916,6 +1923,7 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 	if config.DCGMExporter.NativeConfig != nil {
 		nativeOptions := dcgmexporter.NativeConfigOptions{
 			HostNetwork:       options.HostNetwork,
+			RequireHostEngine: options.HostEngine != "",
 			HPCJobMappingDir:  options.HPCJobMappingDir,
 			WebConfigFilePath: options.WebConfigFilePath,
 		}
@@ -2130,19 +2138,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 	// Merge global annotations before checking the reserved config key and total size.
 	maps.Copy(obj.Spec.Template.Annotations, config.Daemonsets.Annotations)
-	if nativeConfig != nil {
-		if _, exists := obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]; exists {
-			return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", dcgmexporter.ConfigAnnotation)
-		}
-		delete(obj.Spec.Template.Annotations, dcgmexporter.ConfigAnnotation)
-	} else {
-		if err := dcgmexporter.ValidateConfigAnnotation(exporterConfig, obj.Spec.Template.Annotations); err != nil {
-			return err
-		}
-		obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(exporterConfig)
-	}
-
-	return nil
+	return dcgmexporter.SetConfigAnnotation(obj.Spec.Template.Annotations, exporterConfig, nativeConfig != nil)
 }
 
 func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
