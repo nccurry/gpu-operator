@@ -1525,6 +1525,7 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 			}} {
 				service := &corev1.Service{
 					ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+					Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "gpu-metrics", Port: 9400}}},
 				}
 				service = service.DeepCopy()
 				config := &gpuv1.ClusterPolicySpec{
