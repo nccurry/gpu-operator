@@ -97,10 +97,15 @@ def validate_service(service, metrics_port):
         raise ValueError("chart Service targetPort does not match the container metrics port")
 
 
-def validate_probe(probe, name):
+def validate_probe(probe, name, path):
     handler = probe.get("httpGet") if isinstance(probe, dict) else None
-    if not handler or handler.get("port") != HEALTH_PORT_NAME or not handler.get("path"):
-        raise ValueError(f"chart {name} probe must use HTTP GET on the named health port")
+    if (
+        not handler
+        or handler.get("port") != HEALTH_PORT_NAME
+        or handler.get("scheme", "HTTP") != "HTTP"
+        or handler.get("path") != path
+    ):
+        raise ValueError(f"chart {name} must use HTTP GET {path} on the named health port")
 
 
 def project(manifests, chart_version):
@@ -147,8 +152,8 @@ def project(manifests, chart_version):
         raise ValueError("chart config and container health ports do not match")
     validate_service(service, metrics_port)
 
-    for name in ("startupProbe", "livenessProbe", "readinessProbe"):
-        validate_probe(container.get(name), name)
+    for name, path in (("startupProbe", "/healthz"), ("livenessProbe", "/healthz"), ("readinessProbe", "/readyz")):
+        validate_probe(container.get(name), name, path)
 
     normalized_ports = []
     for port in ports:

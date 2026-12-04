@@ -94,15 +94,6 @@ func DefaultMetricsPort() (int32, error) {
 	return defaults.Port(MetricsPortName)
 }
 
-// DefaultHealthPort returns the health port from the pinned chart.
-func DefaultHealthPort() (int32, error) {
-	defaults, err := DefaultDeploymentDefaults()
-	if err != nil {
-		return 0, err
-	}
-	return defaults.Port(HealthPortName)
-}
-
 // ApplyDeploymentDefaults overlays chart ports and probes on one exporter
 // container while preserving additional container ports.
 func ApplyDeploymentDefaults(container *corev1.Container, hostNetwork bool) error {
