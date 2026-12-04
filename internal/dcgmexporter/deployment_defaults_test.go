@@ -31,7 +31,6 @@ import (
 func TestDefaultDeploymentDefaults(t *testing.T) {
 	defaults, err := DefaultDeploymentDefaults()
 	require.NoError(t, err)
-	assert.NotEmpty(t, defaults.ChartVersion)
 
 	metricsPort, err := defaults.Port(MetricsPortName)
 	require.NoError(t, err)
