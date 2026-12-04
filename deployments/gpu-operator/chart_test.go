@@ -18,7 +18,9 @@ package gpuoperator
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,6 +28,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -52,7 +55,7 @@ func TestExporterConfigValues(t *testing.T) {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	const csvName = "custom-metrics"
+	const csvName = "true"
 	const csvData = "DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz)."
 	tests := map[string]struct {
 		values  string
@@ -114,7 +117,7 @@ dcgmExporter:
   enablePodUID: true
   podLabelAllowlistRegex: ["^app$"]
   config:
-    name: %s
+    name: %q
     create: true
     data: |-
       %s
@@ -137,7 +140,7 @@ dcgmExporter:
   enablePodLabels: false
   enablePodUID: false
   podLabelAllowlistRegex: []
-  config: {name: custom-metrics, create: false, data: ""}
+  config: {name: "true", create: false, data: ""}
 `,
 			want: map[string]any{
 				"enablePodLabels":        false,
@@ -205,6 +208,22 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestLegacyExporterCSVRejectsInvalidName(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for _, name := range []string{"Invalid/name", "123"} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+			cmd.Stdin = strings.NewReader(fmt.Sprintf("dcgmExporter: {config: {name: %s}}", name))
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "dcgmExporter.config.name must be a valid ConfigMap name")
 		})
 	}
 }
@@ -369,6 +388,31 @@ operator:
 		t.Run(name, func(t *testing.T) {
 			deployment, pdb := renderChart(t, tc.values)
 			tc.check(t, deployment, pdb)
+		})
+	}
+}
+
+// TestExporterConfigPreservesNestedKeys checks that the packaged CRDs keep exporter YAML.
+func TestExporterConfigPreservesNestedKeys(t *testing.T) {
+	for _, name := range []string{"nvidia.com_clusterpolicies.yaml", "nvidia.com_gpuclusters.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("crds", name))
+			require.NoError(t, err)
+
+			var crd apiextensionsv1.CustomResourceDefinition
+			require.NoError(t, yaml.Unmarshal(data, &crd))
+			require.NotEmpty(t, crd.Spec.Versions)
+
+			for _, version := range crd.Spec.Versions {
+				spec := version.Schema.OpenAPIV3Schema.Properties["spec"]
+				exporter := spec.Properties["dcgmExporter"]
+				config := exporter.Properties["config"]
+
+				require.Equal(t, "object", config.Type)
+				require.NotNil(t, config.XPreserveUnknownFields)
+				require.True(t, *config.XPreserveUnknownFields)
+				require.NotContains(t, exporter.Properties, "nativeConfig")
+			}
 		})
 	}
 }

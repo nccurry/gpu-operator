@@ -141,7 +141,7 @@ spec:
       {{- if .MetricsConfigName }}
       - name: metrics-config
         configMap:
-          name: {{ .MetricsConfigName }}
+          name: {{ .MetricsConfigName | quote }}
           items:
           - key: dcgm-metrics.csv
             path: dcgm-metrics.csv

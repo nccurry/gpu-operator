@@ -75,6 +75,7 @@ spec:
       metricRelabelings: []
       # When enabled, TLS settings use Prometheus Operator's SafeTLSConfig fields.
       # tlsConfig:
+      #   serverName: nvidia-dcgm-exporter-dra.gpu-operator.svc
       #   ca:
       #     secret:
       #       name: dcgm-exporter-prometheus-ca

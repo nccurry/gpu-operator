@@ -68,6 +68,7 @@ spec:
     # serviceMonitor:
     #   enabled: true
     #   tlsConfig:
+    #     serverName: nvidia-dcgm-exporter.gpu-operator.svc
     #     ca:
     #       secret:
     #         name: dcgm-exporter-prometheus-ca

@@ -35,8 +35,8 @@ type WarningLog struct {
 }
 
 // Log reports each conflicting or deprecated setting once per spec generation.
-func (w *WarningLog) Log(log logr.Logger, owner metav1.Object, spec *gpuv1.DCGMExporterSpec, resolved ResolvedConfig) {
-	if resolved.ConfigVolume == nil && len(resolved.Warnings) == 0 {
+func (w *WarningLog) Log(log logr.Logger, owner metav1.Object, warnings []ConfigWarning) {
+	if len(warnings) == 0 {
 		return
 	}
 
@@ -48,30 +48,36 @@ func (w *WarningLog) Log(log logr.Logger, owner metav1.Object, spec *gpuv1.DCGME
 		w.fields = make(map[string]struct{})
 	}
 
-	for _, warning := range resolved.Warnings {
-		if _, logged := w.fields[warning.Field]; !logged {
-			log.Info("Warning: ignoring an incompatible DCGM Exporter setting", "field", warning.Field, "managedValue", warning.ManagedValue)
-			w.fields[warning.Field] = struct{}{}
+	for _, warning := range warnings {
+		if _, logged := w.fields[warning.Field]; logged {
+			continue
 		}
-	}
 
-	if resolved.ConfigVolume == nil {
-		return
+		if warning.Replacement != "" {
+			log.Info("Warning: DCGM Exporter setting is deprecated", "field", warning.Field, "replacement", warning.Replacement)
+		} else {
+			log.Info("Warning: ignoring an incompatible DCGM Exporter setting", "field", warning.Field, "managedValue", warning.ManagedValue)
+		}
+		w.fields[warning.Field] = struct{}{}
 	}
+}
 
+// deprecatedSettings identifies legacy fields supplied for a modern exporter.
+func deprecatedSettings(spec *gpuv1.DCGMExporterSpec, csvNameSpecified bool) []ConfigWarning {
+	var warnings []ConfigWarning
 	for _, field := range []struct {
 		name        string
 		explicit    bool
 		replacement string
 	}{
-		{"dcgmExporter.config.name", resolved.Options.MetricsConfigName != "", "dcgmExporter.config.metrics"},
+		{"dcgmExporter.config.name", csvNameSpecified, "dcgmExporter.config.metrics"},
 		{"dcgmExporter.enablePodUID", spec.EnablePodUID != nil, "dcgmExporter.config.sources.kubernetes.pod_uid"},
 		{"dcgmExporter.enablePodLabels", spec.EnablePodLabels != nil, "dcgmExporter.config.sources.kubernetes.pod_labels.enabled"},
 		{"dcgmExporter.podLabelAllowlistRegex", spec.PodLabelAllowlistRegex != nil, "dcgmExporter.config.sources.kubernetes.pod_labels.allow"},
 	} {
-		if _, logged := w.fields[field.name]; field.explicit && !logged {
-			log.Info("Warning: DCGM Exporter setting is deprecated", "field", field.name, "replacement", field.replacement)
-			w.fields[field.name] = struct{}{}
+		if field.explicit {
+			warnings = append(warnings, ConfigWarning{Field: field.name, Replacement: field.replacement})
 		}
 	}
+	return warnings
 }
