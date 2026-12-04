@@ -483,15 +483,19 @@ func validateNativeDCGMExporterBeforeRBACMutation(n ClusterPolicyController) err
 	if err != nil {
 		return err
 	}
-	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(image)
-	exporterConfig, _, nativeConfig, _, err := resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n, dedicatedHealth)
-	if err != nil || !dedicatedHealth {
+	resolved, err := resolveClusterPolicyExporter(image, &n.singleton.Spec)
+	if err != nil || resolved.ConfigFilePath == "" {
+		return err
+	}
+
+	nativeConfig, _, err := resolveClusterPolicyDCGMExporterConfig(&n.singleton.Spec, n, resolved)
+	if err != nil {
 		return err
 	}
 	annotations := make(map[string]string, len(n.singleton.Spec.Daemonsets.Annotations)+len(n.singleton.Spec.DCGMExporter.Annotations)+1)
 	maps.Copy(annotations, n.singleton.Spec.DCGMExporter.Annotations)
 	maps.Copy(annotations, n.singleton.Spec.Daemonsets.Annotations)
-	return dcgmexporter.SetConfigAnnotation(annotations, exporterConfig, nativeConfig != nil)
+	return dcgmexporter.SetConfigAnnotation(annotations, resolved.ConfigYAML, nativeConfig != nil)
 }
 
 // ClusterRole creates ClusterRole resource
@@ -1862,72 +1866,35 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
-// clusterPolicyDCGMExporterConfigOptions builds and checks the settings for the exporter Pod.
-// The controller uses them to set environment variables on older images or to prepare the
-// config files for exporters with a separate health endpoint.
-func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) (dcgmexporter.ConfigOptions, error) {
+// resolveClusterPolicyExporter chooses the Operator-managed host engine before resolving the Pod settings.
+func resolveClusterPolicyExporter(image string, config *gpuv1.ClusterPolicySpec) (dcgmexporter.ResolvedConfig, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
 		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
-
-	// Helm writes the ClusterPolicy. The controller picks the config after it resolves the image.
-	options := dcgmexporter.ConfigOptionsFromSpec(&config.DCGMExporter, hostEngine, hostNetwork, false)
-
-	if !dedicatedHealth {
-		return options, dcgmexporter.ValidateLegacyConfig(&config.DCGMExporter)
-	}
-
-	if err := dcgmexporter.ValidateUserOverrides(config.DCGMExporter.Args, config.DCGMExporter.Env); err != nil {
-		return options, err
-	}
-
-	if err := dcgmexporter.ValidateWebConfigOverride(config.DCGMExporter.Args, config.DCGMExporter.Env, options.WebConfigFilePath); err != nil {
-		return dcgmexporter.ConfigOptions{}, err
-	}
-
-	return options, nil
+	return dcgmexporter.ResolveExporterConfig(image, &config.DCGMExporter, hostEngine, false)
 }
 
-// resolveClusterPolicyDCGMExporterConfig validates the user's files or generates the file to
-// mount in the Pod.
-func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n ClusterPolicyController, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, *dcgmexporter.NativeConfigReference, *dcgmexporter.WebConfigReference, error) {
-	options, err := clusterPolicyDCGMExporterConfigOptions(config, config.DCGMExporter.IsHostNetworkEnabled(), dedicatedHealth)
-	if err != nil || !dedicatedHealth {
-		return nil, options, nil, nil, err
-	}
-
+// resolveClusterPolicyDCGMExporterConfig loads the files referenced by the exporter spec.
+func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n ClusterPolicyController, resolved dcgmexporter.ResolvedConfig) (*dcgmexporter.NativeConfigReference, *dcgmexporter.WebConfigReference, error) {
 	webConfig, err := dcgmexporter.ResolveWebConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.WebConfig)
 	if err != nil {
-		return nil, options, nil, nil, err
+		return nil, nil, err
 	}
 
-	var nativeConfig *dcgmexporter.NativeConfigReference
-	if config.DCGMExporter.NativeConfig != nil {
-		nativeOptions := dcgmexporter.NativeConfigOptions{
-			HostNetwork:       options.HostNetwork,
-			RequireHostEngine: options.HostEngine != "",
-			HPCJobMappingDir:  options.HPCJobMappingDir,
-			WebConfigFilePath: options.WebConfigFilePath,
-		}
-		if config.DCGMExporter.MetricsConfig != nil {
-			nativeOptions.CustomMetricsEnabled = config.DCGMExporter.MetricsConfig.Name != ""
-		}
-		nativeConfig, err = dcgmexporter.ResolveNativeConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.NativeConfig, nativeOptions)
-		if err != nil {
-			return nil, options, nil, nil, err
-		}
-		if nativeConfig.Features.KubernetesAPI && !isRBACEnabled("nvidia-dcgm-exporter-read-pods", config) {
-			return nil, options, nil, nil, fmt.Errorf("dcgmExporter.nativeConfig requests Kubernetes pod metadata; enable dcgmExporter.enablePodUID or dcgmExporter.enablePodLabels (or the equivalent pod metadata environment setting) to grant the existing read-pods permission")
-		}
-		return nil, options, nativeConfig, webConfig, nil
+	if config.DCGMExporter.NativeConfig == nil {
+		return nil, webConfig, nil
 	}
 
-	data, err := dcgmexporter.RenderConfig(options)
+	nativeConfig, err := dcgmexporter.ResolveNativeConfig(n.ctx, n.client, n.operatorNamespace, config.DCGMExporter.NativeConfig, resolved.Options.NativeConfigOptions())
 	if err != nil {
-		return nil, options, nil, nil, err
+		return nil, nil, err
 	}
-	return data, options, nil, webConfig, nil
+	if nativeConfig.Features.KubernetesAPI && !isRBACEnabled("nvidia-dcgm-exporter-read-pods", config) {
+		return nil, nil, fmt.Errorf("dcgmExporter.nativeConfig requests Kubernetes pod metadata; enable dcgmExporter.enablePodUID or dcgmExporter.enablePodLabels (or the equivalent pod metadata environment setting) to grant the existing read-pods permission")
+	}
+
+	return nativeConfig, webConfig, nil
 }
 
 // TransformDCGMExporter transforms dcgm exporter daemonset with required config as per ClusterPolicy
@@ -1936,8 +1903,13 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	if err != nil {
 		return err
 	}
-	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(image)
-	exporterConfig, exporterOptions, nativeConfig, webConfig, err := resolveClusterPolicyDCGMExporterConfig(config, n, dedicatedHealth)
+
+	resolved, err := resolveClusterPolicyExporter(image, config)
+	if err != nil {
+		return err
+	}
+
+	nativeConfig, webConfig, err := resolveClusterPolicyDCGMExporterConfig(config, n, resolved)
 	if err != nil {
 		return err
 	}
@@ -1975,7 +1947,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Containers[0].Args = config.DCGMExporter.Args
 	}
 
-	if exporterOptions.HostNetwork {
+	if resolved.Options.HostNetwork {
 		obj.Spec.Template.Spec.HostNetwork = true
 		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 	} else {
@@ -1985,13 +1957,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 	container := &obj.Spec.Template.Spec.Containers[0]
-	if dedicatedHealth {
-		if err := dcgmexporter.ApplyDeploymentDefaults(container, exporterOptions.HostNetwork); err != nil {
-			return err
-		}
-	} else {
-		dcgmexporter.ApplyLegacyDeploymentDefaults(container)
-	}
+	resolved.ApplyContainerDefaults(container)
 
 	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
@@ -2002,8 +1968,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	// configure HPC job mapping if enabled
-	if exporterOptions.HPCJobMappingDir != "" {
-		jobMappingDir := exporterOptions.HPCJobMappingDir
+	if resolved.Options.HPCJobMappingDir != "" {
+		jobMappingDir := resolved.Options.HPCJobMappingDir
 
 		// add volumeMount to main container
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
@@ -2050,7 +2016,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 	}
 
-	if dedicatedHealth {
+	if resolved.ConfigFilePath != "" {
 		configVolume := corev1.Volume{
 			Name: dcgmexporter.ConfigVolumeName,
 		}
@@ -2093,24 +2059,19 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	env := config.DCGMExporter.Env
-	if !dedicatedHealth {
-		env = dcgmexporter.LegacyEnv(exporterOptions, env)
-	}
-	for _, variable := range env {
+	for _, variable := range resolved.Env {
 		setContainerEnv(container, variable.Name, variable.Value)
 	}
-	if !dedicatedHealth {
+	if resolved.ConfigFilePath == "" {
 		return nil
 	}
-	setContainerEnv(container, dcgmexporter.ConfigFileEnvName, dcgmexporter.ConfigFilePath)
 
 	if obj.Spec.Template.Annotations == nil {
 		obj.Spec.Template.Annotations = make(map[string]string)
 	}
 	// Merge global annotations before checking the reserved config key and total size.
 	maps.Copy(obj.Spec.Template.Annotations, config.Daemonsets.Annotations)
-	return dcgmexporter.SetConfigAnnotation(obj.Spec.Template.Annotations, exporterConfig, nativeConfig != nil)
+	return dcgmexporter.SetConfigAnnotation(obj.Spec.Template.Annotations, resolved.ConfigYAML, nativeConfig != nil)
 }
 
 // upsertPodVolume replaces a volume by name or adds it to the Pod.

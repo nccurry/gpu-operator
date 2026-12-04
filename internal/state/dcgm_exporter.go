@@ -21,7 +21,6 @@ import (
 	"maps"
 	"path/filepath"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,14 +70,6 @@ func NewStateDCGMExporter(
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
-	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(imagePath)
-	if dedicatedHealth {
-		if err := dcgmexporter.ValidateUserOverrides(spec.Args, spec.Env); err != nil {
-			return nil, err
-		}
-	} else if err := dcgmexporter.ValidateLegacyConfig(spec); err != nil {
-		return nil, err
-	}
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
@@ -107,54 +98,29 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		serviceMonitorEnabled = false
 	}
 
-	configOptions := dcgmexporter.ConfigOptionsFromSpec(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
-	if err := dcgmexporter.ValidateWebConfigOverride(spec.Args, spec.Env, configOptions.WebConfigFilePath); err != nil {
+	resolved, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
+	if err != nil {
 		return nil, err
 	}
+
 	webConfig, err := dcgmexporter.ResolveWebConfig(ctx, s.client, s.namespace, spec.WebConfig)
 	if err != nil {
 		return nil, err
 	}
+
 	var nativeConfig *dcgmexporter.NativeConfigReference
 	if spec.NativeConfig != nil {
-		nativeOptions := dcgmexporter.NativeConfigOptions{
-			HostNetwork:          configOptions.HostNetwork,
-			RequireHostEngine:    configOptions.HostEngine != "",
-			DRA:                  true,
-			CustomMetricsEnabled: metricsConfigName != "",
-			HPCJobMappingDir:     configOptions.HPCJobMappingDir,
-			WebConfigFilePath:    configOptions.WebConfigFilePath,
-		}
-		nativeConfig, err = dcgmexporter.ResolveNativeConfig(ctx, s.client, s.namespace, spec.NativeConfig, nativeOptions)
+		nativeConfig, err = dcgmexporter.ResolveNativeConfig(ctx, s.client, s.namespace, spec.NativeConfig, resolved.Options.NativeConfigOptions())
 		if err != nil {
 			return nil, err
 		}
 	}
-	containerDefaults := &corev1.Container{}
-	if dedicatedHealth {
-		if err := dcgmexporter.ApplyDeploymentDefaults(containerDefaults, configOptions.HostNetwork); err != nil {
-			return nil, err
-		}
-	} else {
-		dcgmexporter.ApplyLegacyDeploymentDefaults(containerDefaults)
-	}
+
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	env := spec.Env
-	switch {
-	case !dedicatedHealth:
-		env = dcgmexporter.LegacyEnv(configOptions, env)
-	case nativeConfig != nil:
-		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, nil, true); err != nil {
-			return nil, err
-		}
-	default:
-		generatedConfig, err := dcgmexporter.RenderConfig(configOptions)
-		if err != nil {
-			return nil, err
-		}
-		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, generatedConfig, false); err != nil {
+	if resolved.ConfigFilePath != "" {
+		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolved.ConfigYAML, nativeConfig != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -172,26 +138,26 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	daemonsets := cr.Spec.Daemonsets
 	renderData := &dcgmExporterRenderData{
-		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
-		Daemonsets:                   &daemonsets,
-		DedicatedHealth:              dedicatedHealth,
-		Env:                          env,
-		Namespace:                    s.namespace,
-		OpenshiftVersion:             openshiftVersion,
-		ResourceClaimAPIVersion:      apiVersion,
-		ConfigFileEnvName:            dcgmexporter.ConfigFileEnvName,
+		DCGMExporter: &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
+		Daemonsets:   &daemonsets,
+
+		Env:                     resolved.Env,
+		Namespace:               s.namespace,
+		OpenshiftVersion:        openshiftVersion,
+		ResourceClaimAPIVersion: apiVersion,
+
 		ConfigFileDirectory:          dcgmexporter.ConfigFileDirectory,
 		ConfigFileName:               dcgmexporter.ConfigFileName,
-		ConfigFilePath:               dcgmexporter.ConfigFilePath,
+		ConfigFilePath:               resolved.ConfigFilePath,
 		ConfigVolumeName:             dcgmexporter.ConfigVolumeName,
 		ConfigAnnotation:             dcgmexporter.ConfigAnnotation,
 		PodAnnotations:               podAnnotations,
-		HPCJobMappingDir:             configOptions.HPCJobMappingDir,
+		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  configOptions.HostNetwork,
+		HostNetwork:                  resolved.Options.HostNetwork,
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
-		ContainerDefaults:            containerDefaults,
+		ContainerDefaults:            &resolved.ContainerDefaults,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,
