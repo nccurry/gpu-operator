@@ -85,6 +85,8 @@ func TestRenderConfigUsesOperatorInputs(t *testing.T) {
 	assert.Equal(t, defaultPortAddress(t, "127.0.0.1", HealthPortName), config["server"].(map[string]any)["listen_health"])
 }
 
+// TestRenderConfigUsesWebConfigSecretPath checks that generated config points to the selected web
+// policy file.
 func TestRenderConfigUsesWebConfigSecretPath(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{WebConfig: &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "web-config"},
@@ -405,6 +407,8 @@ func defaultPortAddress(t *testing.T, host, name string) string {
 	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
 }
 
+// TestValidateWebConfigOverride checks that flags and environment variables cannot select a
+// different web policy from the mounted Secret.
 func TestValidateWebConfigOverride(t *testing.T) {
 	const projectedPath = WebConfigDirectory + "/web-config.yaml"
 	for _, test := range []struct {
@@ -446,6 +450,8 @@ func firstMetric(t *testing.T, config map[string]any) map[string]any {
 	return metrics[0].(map[string]any)
 }
 
+// TestExternalConfigAnnotationSizeAndSyntax checks the Pod annotation limits before a native
+// config update is applied.
 func TestExternalConfigAnnotationSizeAndSyntax(t *testing.T) {
 	require.ErrorContains(t, SetConfigAnnotation(map[string]string{"example.com/annotation": strings.Repeat("x", 262145)}, nil, true), "Too long")
 	require.Error(t, SetConfigAnnotation(map[string]string{"invalid annotation key": "value"}, nil, true))

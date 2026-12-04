@@ -46,6 +46,8 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
+// TestExporterConfigValuesCanBeMissingFromOlderRelease checks that saved Helm values still render
+// when they omit the new selectors.
 func TestExporterConfigValuesCanBeMissingFromOlderRelease(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
@@ -137,6 +139,8 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 	}
 }
 
+// TestExporterConfigValuesRejectPartialSelectors checks that Helm asks for both a resource name
+// and a key when either is set.
 func TestExporterConfigValuesRejectPartialSelectors(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")

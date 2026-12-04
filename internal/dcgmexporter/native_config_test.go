@@ -48,6 +48,8 @@ server:
   listen_health: :9401
 `
 
+// TestValidateNativeConfigSelector checks the ConfigMap name and key the Operator needs to mount
+// a config.
 func TestValidateNativeConfigSelector(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -72,6 +74,8 @@ func TestValidateNativeConfigSelector(t *testing.T) {
 	}
 }
 
+// TestValidateWebConfigSelector checks the Secret name and key the Operator needs to mount the
+// web policy.
 func TestValidateWebConfigSelector(t *testing.T) {
 	selector := &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "web-config-v1"},
@@ -85,6 +89,8 @@ func TestValidateWebConfigSelector(t *testing.T) {
 	require.ErrorContains(t, ValidateWebConfigSelector(selector), "single Secret data key")
 }
 
+// TestResolveNativeConfig checks that the Operator reads a named immutable ConfigMap in its own
+// namespace.
 func TestResolveNativeConfig(t *testing.T) {
 	selector := &corev1.ConfigMapKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-config-v1"},
@@ -110,6 +116,8 @@ func TestResolveNativeConfig(t *testing.T) {
 	require.ErrorContains(t, err, "not found in the Operator namespace")
 }
 
+// TestResolveNativeConfigRejectsInvalidReferences checks that a missing, mutable, or incomplete
+// ConfigMap is rejected.
 func TestResolveNativeConfigRejectsInvalidReferences(t *testing.T) {
 	validConfigMap := func(immutable *bool, data map[string]string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
@@ -139,6 +147,7 @@ func TestResolveNativeConfigRejectsInvalidReferences(t *testing.T) {
 	}
 }
 
+// TestResolveWebConfig checks that the referenced web policy exists and contains data.
 func TestResolveWebConfig(t *testing.T) {
 	selector := &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "web-config-v1"},
@@ -167,6 +176,8 @@ func TestResolveWebConfig(t *testing.T) {
 	require.ErrorContains(t, err, "key \"empty.yaml\" is empty")
 }
 
+// TestValidateNativeConfig checks whether a user file can work with the Operator's Service,
+// probes, mounts, and permissions.
 func TestValidateNativeConfig(t *testing.T) {
 	tests := []struct {
 		name              string
@@ -342,6 +353,8 @@ func TestValidateNativeConfig(t *testing.T) {
 	}
 }
 
+// TestValidateNativeConfigAcceptsSharedDRAConfiguration checks that a GPUCluster config can use a
+// custom collector, DRA labels, and HPC job mapping together.
 func TestValidateNativeConfigAcceptsSharedDRAConfiguration(t *testing.T) {
 	config, err := RenderConfig(ConfigOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
@@ -360,10 +373,13 @@ func TestValidateNativeConfigAcceptsSharedDRAConfiguration(t *testing.T) {
 	assert.True(t, features.KubernetesAPI)
 }
 
+// replaceOnce changes one setting in a valid YAML fixture so a test can isolate that setting.
 func replaceOnce(value, old, replacement string) string {
 	return strings.Replace(value, old, replacement, 1)
 }
 
+// TestNativeConfigRequiresRemoteHostEngineWhenStandaloneEnabled checks that the native file
+// selects a host engine when DCGM runs separately.
 func TestNativeConfigRequiresRemoteHostEngineWhenStandaloneEnabled(t *testing.T) {
 	config, err := RenderConfig(ConfigOptions{})
 	require.NoError(t, err)

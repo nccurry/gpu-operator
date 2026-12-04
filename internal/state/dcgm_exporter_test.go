@@ -238,7 +238,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+// TestDCGMExporterLegacyPinRejectsWebConfig checks that the 4.10 web Secret option is rejected
+// with an older exporter image.
 func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
+
 	s := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
@@ -247,6 +250,9 @@ func TestDCGMExporterLegacyPinRejectsWebConfig(t *testing.T) {
 	_, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.ErrorContains(t, err, "require an exporter image tagged 4.10.0 or later")
 }
+
+// TestDCGMExporterNativeConfigAndWebSecretProjection checks the ConfigMap and Secret mounts on a
+// GPUCluster exporter.
 func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	webSelector := &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "123"},
@@ -278,13 +284,16 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap, secret).Build()
+
 	s := newTestDCGMExporterState(t, false)
 	s.client = k8sClient
 
 	objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
+
 	daemonSet := findDaemonSet(t, objs)
 	podSpec := daemonSet.Spec.Template.Spec
+
 	configVolume := findVolume(t, daemonSet, dcgmexporter.ConfigVolumeName)
 	require.NotNil(t, configVolume.ConfigMap)
 	assert.Equal(t, spec.NativeConfig.Name, configVolume.ConfigMap.Name)
@@ -310,6 +319,8 @@ func TestDCGMExporterNativeConfigAndWebSecretProjection(t *testing.T) {
 	assert.Equal(t, 0, kindCounts(objs)["ConfigMap"], "native configuration must remain in the selected immutable ConfigMap")
 }
 
+// TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn checks that the GPUCluster exporter can
+// reach a loopback host engine only with host networking.
 func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{
 		HostEngine:  "localhost:5555",
@@ -326,6 +337,7 @@ func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
+
 	s := newTestDCGMExporterState(t, false)
 	s.client = k8sClient
 	spec := &nvidiav1.DCGMExporterSpec{
@@ -342,11 +354,14 @@ func TestDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	spec.HostNetwork = new(true)
 	objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 	require.NoError(t, err)
+
 	daemonSet := findDaemonSet(t, objects)
 	assert.True(t, daemonSet.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, "127.0.0.1", daemonSet.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
 }
 
+// TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet checks that a bad config leaves the
+// existing GPUCluster DaemonSet in place.
 func TestDCGMExporterInvalidNativeConfigKeepsPreviousDaemonSet(t *testing.T) {
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		NativeConfig: &corev1.ConfigMapKeySelector{
@@ -585,6 +600,7 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-dra", sm.GetName())
 }
 
+// TestDCGMExporterServiceMonitorBasicAuthUsesHTTPS checks that credentials are sent over HTTPS.
 func TestDCGMExporterServiceMonitorBasicAuthUsesHTTPS(t *testing.T) {
 	s := newTestDCGMExporterState(t, true)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{

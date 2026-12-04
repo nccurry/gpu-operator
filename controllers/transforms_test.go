@@ -2438,14 +2438,20 @@ func findVolumeMount(t *testing.T, mounts []corev1.VolumeMount, name string) cor
 	return corev1.VolumeMount{}
 }
 
+// TestTransformDCGMExporterLegacyPinRejectsNativeConfig checks that an old exporter cannot select
+// the Operator's 4.10 config mount.
 func TestTransformDCGMExporterLegacyPinRejectsNativeConfig(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
 		NativeConfig: &corev1.ConfigMapKeySelector{},
 	}}
+
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 	require.ErrorContains(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{}), "require an exporter image tagged 4.10.0 or later")
 }
+
+// TestTransformDCGMExporterNativeConfigAndWebConfig checks that ClusterPolicy mounts the chosen
+// config and web Secret together.
 func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	spec := gpuv1.DCGMExporterSpec{
 		Repository:   "nvcr.io/nvidia/cloud-native",
@@ -2463,12 +2469,14 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	}
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptionsFromSpec(&spec, "", false, false))
 	require.NoError(t, err)
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: spec.NativeConfig.Name, Namespace: "operator"},
 		Immutable:  &immutable,
 		Data:       map[string]string{spec.NativeConfig.Key: string(configBytes)},
 	}
+
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: spec.WebConfig.Name, Namespace: "operator"},
 		Data: map[string][]byte{
@@ -2477,6 +2485,7 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 			"tls.key":          []byte("private key"),
 		},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap, secret).Build()
@@ -2541,15 +2550,19 @@ func TestTransformDCGMExporterNativeConfigAndWebConfig(t *testing.T) {
 	})
 }
 
+// TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn checks that a native loopback
+// host engine requires an explicit host networking choice.
 func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptions{HostEngine: "localhost:5555", HostNetwork: true})
 	require.NoError(t, err)
+
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "loopback-config", Namespace: "operator"},
 		Immutable:  &immutable,
 		Data:       map[string]string{"exporter.yaml": string(configBytes)},
 	}
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
@@ -2584,6 +2597,7 @@ func TestTransformDCGMExporterNativeLoopbackRequiresHostNetworkOptIn(t *testing.
 
 	spec.DCGMExporter.HostNetwork = newBoolPtr(true)
 	withOptIn := newDaemonSet()
+
 	require.NoError(t, TransformDCGMExporter(withOptIn, spec, controller))
 	assert.True(t, withOptIn.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, "127.0.0.1", withOptIn.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)

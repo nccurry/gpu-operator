@@ -271,6 +271,7 @@ func ValidateNativeConfig(data []byte, options NativeConfigOptions) (NativeConfi
 	return features, nil
 }
 
+// nestedMap reads a YAML section when its value is a mapping.
 func nestedMap(parent map[string]any, key string) map[string]any {
 	value, ok := parent[key].(map[string]any)
 	if !ok {
@@ -279,15 +280,19 @@ func nestedMap(parent map[string]any, key string) map[string]any {
 	return value
 }
 
+// hasServicePrometheusOutput checks that the native file serves one Prometheus output that the
+// Operator Service can reach.
 func hasServicePrometheusOutput(outputs map[string]any, metricsPort int32) bool {
 	if len(outputs) != 1 {
 		return false
 	}
+
 	for _, value := range outputs {
 		output, ok := value.(map[string]any)
 		if !ok || output["type"] != "prometheus" {
 			return false
 		}
+
 		listen, exists := output["listen"]
 		if exists {
 			address, ok := listen.(string)
@@ -304,6 +309,8 @@ func hasServicePrometheusOutput(outputs map[string]any, metricsPort int32) bool 
 	return false
 }
 
+// validHealthAddress checks that kubelet can reach the health listener for the Pod's network
+// mode.
 func validHealthAddress(address string, hostNetwork bool, healthPort int32) bool {
 	if hostNetwork {
 		return address == "127.0.0.1:"+strconv.Itoa(int(healthPort))
@@ -315,14 +322,18 @@ func validHealthAddress(address string, hostNetwork bool, healthPort int32) bool
 	return wildcardHost(host)
 }
 
+// validateNativeMetricsFiles checks that the configured collector path matches the custom CSV
+// mounted in the Pod.
 func validateNativeMetricsFiles(config map[string]any, customMetricsEnabled bool) error {
 	metrics, _ := config["metrics"].([]any)
 	foundCustomMetrics := false
+
 	for _, metric := range metrics {
 		metricConfig, ok := metric.(map[string]any)
 		if !ok {
 			continue
 		}
+
 		file, ok := metricConfig["file"].(string)
 		if !ok {
 			continue
@@ -337,12 +348,15 @@ func validateNativeMetricsFiles(config map[string]any, customMetricsEnabled bool
 			foundCustomMetrics = true
 		}
 	}
+
 	if customMetricsEnabled && !foundCustomMetrics {
 		return fmt.Errorf("dcgmExporter.nativeConfig must reference the mounted custom metrics file %q when dcgmExporter.config.name is set", CustomMetricsFilePath)
 	}
 	return nil
 }
 
+// kubernetesSourceNeedsAPI reports whether pod UID or label lookup requires permission to read
+// Pods.
 func kubernetesSourceNeedsAPI(value any) bool {
 	source, ok := value.(map[string]any)
 	if !ok {
@@ -359,6 +373,7 @@ func kubernetesSourceNeedsAPI(value any) bool {
 	return false
 }
 
+// enrichmentEnabled checks whether any metrics list asks for the named workload labels.
 func enrichmentEnabled(config map[string]any, name string) bool {
 	metrics, _ := config["metrics"].([]any)
 	for _, metric := range metrics {
@@ -374,6 +389,7 @@ func enrichmentEnabled(config map[string]any, name string) bool {
 	return false
 }
 
+// settingEnabled reports whether a native source or workload label setting is enabled.
 func settingEnabled(value any) bool {
 	switch value := value.(type) {
 	case bool:
