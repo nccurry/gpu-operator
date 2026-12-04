@@ -21,8 +21,7 @@ spec:
   selector:
     matchLabels:
       app: nvidia-dcgm-exporter-dra
-  updateStrategy:
-    type: RollingUpdate
+  updateStrategy: {{ .UpdateStrategy | toJson }}
   template:
     metadata:
       labels:

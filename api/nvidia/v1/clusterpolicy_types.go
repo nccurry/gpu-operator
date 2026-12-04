@@ -363,12 +363,12 @@ type DaemonsetsSpec struct {
 	// +kubebuilder:default=RollingUpdate
 	// +kubebuilder:validation:Enum=RollingUpdate;OnDelete
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="UpdateStrategy for all Daemonsets"
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="DaemonSet update strategy"
 	UpdateStrategy string `json:"updateStrategy,omitempty"`
 
-	// Optional: Configuration for rolling update of all DaemonSet pods
+	// RollingUpdate configures rolling updates for DaemonSets that use the shared strategy.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Rolling update configuration for all DaemonSet pods"
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="DaemonSet rolling update options"
 	RollingUpdate *RollingUpdateSpec `json:"rollingUpdate,omitempty"`
 
 	// Optional: Set pod-level security context for all DaemonSet pods (applies as defaults to all containers)

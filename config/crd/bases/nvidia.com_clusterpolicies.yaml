@@ -409,8 +409,8 @@ spec:
                   priorityClassName:
                     type: string
                   rollingUpdate:
-                    description: 'Optional: Configuration for rolling update of all
-                      DaemonSet pods'
+                    description: RollingUpdate configures rolling updates for DaemonSets
+                      that use the shared strategy.
                     properties:
                       maxUnavailable:
                         type: string

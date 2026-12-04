@@ -431,3 +431,29 @@ func TestExporterConfigPreservesNestedKeys(t *testing.T) {
 		})
 	}
 }
+
+// TestGPUClusterRollingUpdateLimitRendersAsString checks that numeric Helm values match the
+// GPUCluster field type.
+func TestGPUClusterRollingUpdateLimitRendersAsString(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--api-versions", "resource.k8s.io/v1/DeviceClass",
+		"--set", "clusterPolicy.deployCR=false,gpuCluster.deployCR=true",
+		"--set", "driver.nvidiaDriverCRD.enabled=true",
+		"--set", "daemonsets.rollingUpdate.maxUnavailable=2",
+		"--show-only", "templates/gpucluster.yaml")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	var resource struct {
+		Spec struct {
+			Daemonsets struct {
+				RollingUpdate struct {
+					MaxUnavailable any
+				}
+			}
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(out, &resource))
+	require.Equal(t, "2", resource.Spec.Daemonsets.RollingUpdate.MaxUnavailable)
+}

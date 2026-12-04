@@ -178,6 +178,135 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.Equal(t, "admin-gpus", ctr.Resources.Claims[0].Name)
 }
 
+// TestDCGMExporterRolloutSettings checks that GPUCluster applies the selected strategy and
+// renders a rolling-update limit as a Kubernetes count or percentage.
+func TestDCGMExporterRolloutSettings(t *testing.T) {
+	testCases := map[string]struct {
+		strategy       string
+		maxUnavailable string
+		wantStrategy   appsv1.DaemonSetUpdateStrategyType
+		wantLimit      *intstr.IntOrString
+		wantError      bool
+	}{
+		"default": {
+			wantStrategy: appsv1.RollingUpdateDaemonSetStrategyType,
+		},
+		"on delete": {
+			strategy:       "OnDelete",
+			maxUnavailable: "3",
+			wantStrategy:   appsv1.OnDeleteDaemonSetStrategyType,
+		},
+		"count": {
+			maxUnavailable: "3",
+			wantStrategy:   appsv1.RollingUpdateDaemonSetStrategyType,
+			wantLimit:      new(intstr.FromInt32(3)),
+		},
+		"percentage": {
+			maxUnavailable: "25%",
+			wantStrategy:   appsv1.RollingUpdateDaemonSetStrategyType,
+			wantLimit:      new(intstr.FromString("25%")),
+		},
+		"full rolling update": {
+			maxUnavailable: "100%",
+			wantStrategy:   appsv1.RollingUpdateDaemonSetStrategyType,
+			wantLimit:      new(intstr.FromString("100%")),
+		},
+		"zero limit": {
+			maxUnavailable: "0",
+			wantError:      true,
+		},
+		"percentage above 100": {
+			maxUnavailable: "101%",
+			wantError:      true,
+		},
+		"invalid limit": {
+			maxUnavailable: "abc%",
+			wantError:      true,
+		},
+		"signed percentage": {
+			maxUnavailable: "+5%",
+			wantError:      true,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{})
+			cr.Spec.Daemonsets.UpdateStrategy = tc.strategy
+			if tc.maxUnavailable != "" {
+				cr.Spec.Daemonsets.RollingUpdate = &nvidiav1.RollingUpdateSpec{MaxUnavailable: tc.maxUnavailable}
+			}
+
+			objects, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			if tc.wantError {
+				require.ErrorContains(t, err, "maxUnavailable")
+				return
+			}
+			require.NoError(t, err)
+
+			strategy := findDaemonSet(t, objects).Spec.UpdateStrategy
+			assert.Equal(t, tc.wantStrategy, strategy.Type)
+			if tc.wantLimit == nil {
+				assert.Nil(t, strategy.RollingUpdate)
+				return
+			}
+			require.NotNil(t, strategy.RollingUpdate)
+			assert.Equal(t, tc.wantLimit, strategy.RollingUpdate.MaxUnavailable)
+		})
+	}
+}
+
+// TestDCGMExporterRolloutRecovery checks strategy transitions on the persisted DaemonSet.
+func TestDCGMExporterRolloutRecovery(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := newDCGMExporterSyncClient(t, false)
+	state, err := NewStateDCGMExporter(k8sClient, "test-operator", k8sClient.Scheme(), dcgmExporterManifestDir)
+	require.NoError(t, err)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s",
+		Image:      "dcgm-exporter",
+		Version:    "4.10.0",
+	})
+	cr.UID = "exporter-rollout"
+	daemonSetKey := client.ObjectKey{Name: "nvidia-dcgm-exporter-dra", Namespace: "test-operator"}
+
+	cr.Spec.Daemonsets.RollingUpdate = &nvidiav1.RollingUpdateSpec{MaxUnavailable: "25%"}
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	rolling := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, rolling))
+	require.NotNil(t, rolling.Spec.UpdateStrategy.RollingUpdate)
+	require.NotNil(t, rolling.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable)
+	assert.Equal(t, intstr.FromString("25%"), *rolling.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable)
+
+	cr.Spec.Daemonsets.UpdateStrategy = "OnDelete"
+	cr.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"observability":{"logs":{"format":"json"}}}`)}
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	onDelete := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, onDelete))
+	assert.Equal(t, appsv1.OnDeleteDaemonSetStrategyType, onDelete.Spec.UpdateStrategy.Type)
+	assert.Nil(t, onDelete.Spec.UpdateStrategy.RollingUpdate)
+	assert.Contains(t, onDelete.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "format: json")
+
+	cr.Spec.Daemonsets.UpdateStrategy = "RollingUpdate"
+	cr.Spec.Daemonsets.RollingUpdate.MaxUnavailable = "101%"
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.ErrorContains(t, err, "maxUnavailable")
+	afterFailure := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, afterFailure))
+	assert.Equal(t, onDelete.Spec, afterFailure.Spec)
+
+	cr.Spec.Daemonsets.RollingUpdate.MaxUnavailable = "25%"
+	_, err = state.Sync(ctx, cr, draSupportedCatalog())
+	require.NoError(t, err)
+	afterRecovery := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, afterRecovery))
+	assert.Equal(t, rolling.Spec.UpdateStrategy, afterRecovery.Spec.UpdateStrategy)
+	assert.Equal(t, onDelete.Spec.Template, afterRecovery.Spec.Template)
+}
+
 func TestDCGMExporterDisabled(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{Enabled: new(false)})

@@ -18,19 +18,26 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
+	"strconv"
+	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
@@ -179,10 +186,15 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	daemonsets := cr.Spec.Daemonsets
+	updateStrategy, err := dcgmExporterUpdateStrategy(&daemonsets)
+	if err != nil {
+		return nil, err
+	}
 	metricsVolume, metricsMount := resolved.MetricsConfigVolume()
 	renderData := &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
+		UpdateStrategy:               updateStrategy,
 		Env:                          resolved.Env,
 		Args:                         resolved.Args,
 		Namespace:                    s.namespace,
@@ -207,6 +219,34 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		renderData.WebConfigVolume, renderData.WebConfigMount = &volume, &mount
 	}
 	return renderData, nil
+}
+
+// dcgmExporterUpdateStrategy turns the GPUCluster rollout settings into the update strategy for
+// the exporter DaemonSet. Validate here before changing the existing DaemonSet.
+func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.DaemonSetUpdateStrategy, error) {
+	if daemonsets.UpdateStrategy == "OnDelete" {
+		return appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType}, nil
+	}
+
+	strategy := appsv1.DaemonSetUpdateStrategy{Type: appsv1.RollingUpdateDaemonSetStrategyType}
+	if daemonsets.RollingUpdate == nil || daemonsets.RollingUpdate.MaxUnavailable == "" {
+		return strategy, nil
+	}
+
+	maxUnavailable := daemonsets.RollingUpdate.MaxUnavailable
+	number, percent := strings.CutSuffix(maxUnavailable, "%")
+	count, err := strconv.ParseInt(number, 10, 32)
+	if err != nil || count <= 0 || (percent && (count > 100 || len(validation.IsValidPercent(maxUnavailable)) != 0)) {
+		return appsv1.DaemonSetUpdateStrategy{}, errors.New("maxUnavailable must be a positive count or a percentage from 1% to 100%")
+	}
+
+	value := intstr.FromInt32(int32(count))
+	if percent {
+		value = intstr.FromString(strconv.FormatInt(count, 10) + "%")
+	}
+	strategy.RollingUpdate = &appsv1.RollingUpdateDaemonSet{MaxUnavailable: &value}
+
+	return strategy, nil
 }
 
 // serviceMonitorCRDServed checks whether the cluster exposes the Prometheus Operator API.

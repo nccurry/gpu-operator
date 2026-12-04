@@ -105,6 +105,9 @@ spec:
     - key: nvidia.com/gpu
       operator: Exists
       effect: NoSchedule
+    # Exporter rollout settings. Use OnDelete to replace exporter Pods manually.
     updateStrategy: "RollingUpdate"
     rollingUpdate:
+      # Maximum exporter Pods that may be unavailable during a rolling update.
+      # Quote a count such as "1" or a percentage such as "25%".
       maxUnavailable: "1"

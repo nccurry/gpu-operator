@@ -49,8 +49,8 @@ type GPUClusterSpec struct {
 	// HostPaths defines the host paths used in host-path volumes for various components.
 	HostPaths HostPathsSpec `json:"hostPaths,omitempty"`
 
-	// Daemonsets defines the common configuration applied to all DaemonSets deployed
-	// by the GPUCluster controller.
+	// Daemonsets contains shared settings for GPUCluster operands.
+	// The exporter DaemonSet uses updateStrategy and rollingUpdate.
 	Daemonsets nvidiav1.DaemonsetsSpec `json:"daemonsets,omitempty"`
 }
 
