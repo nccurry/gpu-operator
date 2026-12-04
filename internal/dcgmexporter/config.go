@@ -181,8 +181,8 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	return data, nil
 }
 
-// ValidateConfigAnnotation checks that the generated configuration and existing Pod
-// annotations fit Kubernetes' annotation size limit without claiming a user annotation.
+// ValidateConfigAnnotation checks the keys and size of the final Pod annotations before
+// projecting the generated config.
 func ValidateConfigAnnotation(config []byte, annotations map[string]string) error {
 	if value, exists := annotations[ConfigAnnotation]; exists && value != string(config) {
 		return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
@@ -191,11 +191,13 @@ func ValidateConfigAnnotation(config []byte, annotations map[string]string) erro
 	combined := make(map[string]string, len(annotations)+1)
 	maps.Copy(combined, annotations)
 	combined[ConfigAnnotation] = string(config)
-	if err := apivalidation.ValidateAnnotationsSize(combined); err != nil {
-		return fmt.Errorf("generated dcgm-exporter configuration and other Pod annotations exceed Kubernetes' %d-byte annotation limit; reduce exporter settings or other Pod annotations: %w", apivalidation.TotalAnnotationSizeLimitB, err)
+	errs := apivalidation.ValidateAnnotations(combined, field.NewPath("spec", "template", "metadata", "annotations"))
+	for _, err := range errs {
+		if err.Type == field.ErrorTypeTooLong {
+			return fmt.Errorf("generated dcgm-exporter configuration and other Pod annotations exceed Kubernetes' %d-byte annotation limit; reduce exporter settings or other Pod annotations: %w", apivalidation.TotalAnnotationSizeLimitB, err)
+		}
 	}
-
-	return nil
+	return errs.ToAggregate()
 }
 
 // SetConfigAnnotation validates and records the configuration projected into the Pod.

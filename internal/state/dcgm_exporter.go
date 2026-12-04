@@ -125,7 +125,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	if resolved.ConfigFilePath != "" {
+	if resolved.ConfigVolume != nil {
 		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolved.ConfigYAML, nativeConfig != nil); err != nil {
 			return nil, err
 		}
@@ -155,11 +155,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		ConfigFileDirectory:          dcgmexporter.ConfigFileDirectory,
-		ConfigFileName:               dcgmexporter.ConfigFileName,
-		ConfigFilePath:               resolved.ConfigFilePath,
-		ConfigVolumeName:             dcgmexporter.ConfigVolumeName,
-		ConfigAnnotation:             dcgmexporter.ConfigAnnotation,
+		ConfigVolume:                 resolved.ConfigVolume,
+		ConfigVolumeMount:            resolved.ConfigVolumeMount,
 		PodAnnotations:               podAnnotations,
 		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
@@ -173,8 +170,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}
 	if nativeConfig != nil {
-		renderData.NativeConfigName = nativeConfig.Name
-		renderData.NativeConfigKey = nativeConfig.Key
+
 	}
 	if webConfig != nil {
 		volume, mount := webConfig.Volume(), dcgmexporter.WebConfigVolumeMount()
