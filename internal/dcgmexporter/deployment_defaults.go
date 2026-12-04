@@ -36,7 +36,7 @@ const (
 //go:embed deployment_defaults.json
 var deploymentDefaultsJSON []byte
 
-// DeploymentDefaults contains the chart-owned container ports and HTTP probes
+// DeploymentDefaults contains the container ports and HTTP probes generated from the pinned exporter chart
 // that both Operator deployment paths share.
 type DeploymentDefaults struct {
 	ChartVersion   string                 `json:"chartVersion"`
