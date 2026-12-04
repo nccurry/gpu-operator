@@ -18,9 +18,14 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,7 +46,16 @@ const (
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
+	dcgmExporterServiceMonitorName    = "nvidia-dcgm-exporter-dra"
 )
+
+var serviceMonitorGVK = schema.GroupVersionKind{
+	Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor",
+}
+
+type dcgmExporterState struct {
+	*configurableState
+}
 
 func NewStateDCGMExporter(
 	k8sClient client.Client,
@@ -54,7 +68,8 @@ func NewStateDCGMExporter(
 	if err != nil {
 		return nil, err
 	}
-	return &configurableState{
+	warnings := &dcgmexporter.WarningLog{}
+	return &dcgmExporterState{configurableState: &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
 			return cr.Spec.DCGMExporter != nil && cr.Spec.DCGMExporter.IsEnabled()
@@ -63,24 +78,63 @@ func NewStateDCGMExporter(
 			spec := cr.Spec.DCGMExporter
 			return spec.Repository, spec.Image, spec.Version
 		},
-		imageEnvName:    dcgmExporterImageEnvName,
-		buildRenderData: buildDCGMExporterRenderData,
-	}, nil
+		imageEnvName: dcgmExporterImageEnvName,
+		buildRenderData: func(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
+			return buildDCGMExporterRenderData(ctx, s, cr, imagePath, apiVersion, openshiftVersion, warnings)
+		},
+	}}, nil
 }
 
-func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
+// Sync applies the exporter before removing a ServiceMonitor that is no longer enabled.
+func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
+	syncState, err := s.configurableState.Sync(ctx, customResource, infoCatalog)
+	if err != nil {
+		return syncState, err
+	}
+
+	cr := customResource.(*nvidiav1alpha1.GPUCluster)
+	if !s.isEnabled(cr) || cr.Spec.DCGMExporter.ServiceMonitor.IsEnabled() {
+		return syncState, nil
+	}
+	if err := s.deleteOwnedServiceMonitor(ctx, cr); err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to remove disabled dcgm-exporter ServiceMonitor: %w", err)
+	}
+	return syncState, nil
+}
+
+// deleteOwnedServiceMonitor preserves monitors supplied by another owner.
+func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
+	monitor := &unstructured.Unstructured{}
+	monitor.SetGroupVersionKind(serviceMonitorGVK)
+	monitor.SetNamespace(s.namespace)
+	monitor.SetName(dcgmExporterServiceMonitorName)
+	err := s.getObj(ctx, monitor)
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(monitor, owner) || monitor.GetDeletionTimestamp() != nil {
+		return nil
+	}
+
+	// Ownership can change between the lookup and delete.
+	err = s.client.Delete(ctx, monitor, client.Preconditions{ResourceVersion: new(monitor.GetResourceVersion())})
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	return client.IgnoreNotFound(err)
+}
+
+// buildDCGMExporterRenderData resolves exporter settings and supplies the values its manifests need.
+func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string, warnings *dcgmexporter.WarningLog) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
-	}
-
-	// Mount a collector CSV only when the user selects a ConfigMap.
-	metricsConfigName := ""
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		metricsConfigName = spec.MetricsConfig.Name
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
@@ -90,15 +144,14 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	serviceMonitorEnabled := spec.ServiceMonitor != nil &&
-		spec.ServiceMonitor.Enabled != nil && *spec.ServiceMonitor.Enabled
-	if serviceMonitorEnabled && !serviceMonitorCRDServed(s.client) {
+	renderServiceMonitor := spec.ServiceMonitor.IsEnabled()
+	if renderServiceMonitor && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
-		serviceMonitorEnabled = false
+		renderServiceMonitor = false
 	}
 
-	resolved, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
+	resolved, err := dcgmexporter.ResolveExporterConfig(ctx, s.client, s.namespace, imagePath, spec, remoteHostEngine, true)
 	if err != nil {
 		return nil, err
 	}
@@ -107,11 +160,12 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
 	if resolved.ConfigVolume != nil {
-		if err := dcgmexporter.ValidateConfigAnnotation(resolved.ConfigYAML, podAnnotations); err != nil {
+		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolved.ConfigYAML); err != nil {
 			return nil, err
 		}
-		podAnnotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
 	}
+
+	warnings.Log(log.FromContext(ctx), cr, resolved.Warnings)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -125,10 +179,12 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	daemonsets := cr.Spec.Daemonsets
-	return &dcgmExporterRenderData{
+	metricsVolume, metricsMount := resolved.MetricsConfigVolume()
+	renderData := &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
 		Env:                          resolved.Env,
+		Args:                         resolved.Args,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
@@ -138,20 +194,24 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  resolved.Options.HostNetwork,
-		MetricsConfigName:            metricsConfigName,
-		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
+		MetricsConfigVolume:          metricsVolume,
+		MetricsConfigMount:           metricsMount,
 		ContainerDefaults:            &resolved.ContainerDefaults,
-		ServiceMonitorEnabled:        serviceMonitorEnabled,
+		ServiceMonitorEnabled:        renderServiceMonitor,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
-	}, nil
+	}
+	if webConfig := resolved.WebConfig; webConfig != nil {
+		volume, mount := webConfig.Volume(), dcgmexporter.WebConfigVolumeMount()
+		renderData.WebConfigVolume, renderData.WebConfigMount = &volume, &mount
+	}
+	return renderData, nil
 }
 
-// serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
-// ServiceMonitor kind (i.e. the Prometheus Operator CRDs are installed).
+// serviceMonitorCRDServed checks whether the cluster exposes the Prometheus Operator API.
 func serviceMonitorCRDServed(k8sClient client.Client) bool {
 	_, err := k8sClient.RESTMapper().RESTMapping(
-		schema.GroupKind{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}, "v1")
+		serviceMonitorGVK.GroupKind(), serviceMonitorGVK.Version)
 	return err == nil
 }

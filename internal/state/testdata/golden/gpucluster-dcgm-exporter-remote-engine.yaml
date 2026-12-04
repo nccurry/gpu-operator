@@ -151,6 +151,8 @@ spec:
               hostengine: nvidia-dcgm-dra:5555
             dra:
               mode: kubernetes
+            kubernetes:
+              pod_resources_socket: /var/lib/kubelet/pod-resources/kubelet.sock
           version: 2
       labels:
         app: nvidia-dcgm-exporter-dra

@@ -100,15 +100,19 @@ type dcgmExporterRenderData struct {
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
 	ResourceClaimAPIVersion string
 
-	Env                          []nvidiav1.EnvVar
-	ConfigVolume                 *corev1.Volume
-	ConfigVolumeMount            *corev1.VolumeMount
-	PodAnnotations               map[string]string
+	Args              []string
+	Env               []nvidiav1.EnvVar
+	ConfigVolume      *corev1.Volume
+	ConfigVolumeMount *corev1.VolumeMount
+	PodAnnotations    map[string]string
+
+	WebConfigVolume              *corev1.Volume
+	WebConfigMount               *corev1.VolumeMount
 	HPCJobMappingDir             string
 	HostPID                      bool
 	HostNetwork                  bool
-	MetricsConfigName            string
-	MetricsConfigMountDirectory  string
+	MetricsConfigVolume          *corev1.Volume
+	MetricsConfigMount           *corev1.VolumeMount
 	ContainerDefaults            *corev1.Container
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string

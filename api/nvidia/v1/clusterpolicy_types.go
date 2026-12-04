@@ -26,6 +26,7 @@ import (
 	upgrade_v1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -186,9 +187,47 @@ type ServiceMonitorConfig struct {
 	MetricRelabelings []*promv1.RelabelConfig `json:"metricRelabelings,omitempty"`
 }
 
-// The Alias for backward compatibility
-// This points the old name to the new struct definition
-type DCGMExporterServiceMonitorConfig = ServiceMonitorConfig
+// DCGMExporterServiceMonitorConfig defines ServiceMonitor settings for DCGM Exporter.
+// The common fields retain their existing JSON names; the additional fields apply
+// only to the exporter endpoint.
+type DCGMExporterServiceMonitorConfig struct {
+	Enabled           *bool                   `json:"enabled,omitempty"`
+	Interval          promv1.Duration         `json:"interval,omitempty"`
+	ScrapeTimeout     promv1.Duration         `json:"scrapeTimeout,omitempty"`
+	HonorLabels       *bool                   `json:"honorLabels,omitempty"`
+	AdditionalLabels  map[string]string       `json:"additionalLabels,omitempty"`
+	Relabelings       []*promv1.RelabelConfig `json:"relabelings,omitempty"`
+	MetricRelabelings []*promv1.RelabelConfig `json:"metricRelabelings,omitempty"`
+
+	// TLSConfig configures Prometheus to verify the DCGM Exporter HTTPS endpoint.
+	// It applies to the first ServiceMonitor endpoint.
+	TLSConfig *promv1.SafeTLSConfig `json:"tlsConfig,omitempty"`
+
+	// BasicAuth configures credentials for Prometheus to scrape the DCGM Exporter endpoint.
+	// Username and password values are read from Kubernetes Secrets by Prometheus.
+	BasicAuth *promv1.BasicAuth `json:"basicAuth,omitempty"`
+}
+
+// IsEnabled reports whether the DCGM Exporter ServiceMonitor is enabled.
+func (c *DCGMExporterServiceMonitorConfig) IsEnabled() bool {
+	return c != nil && c.Enabled != nil && *c.Enabled
+}
+
+// CommonConfig returns the ServiceMonitor settings shared with other operands.
+func (c *DCGMExporterServiceMonitorConfig) CommonConfig() *ServiceMonitorConfig {
+	if c == nil {
+		return nil
+	}
+	return &ServiceMonitorConfig{
+		Enabled:           c.Enabled,
+		Interval:          c.Interval,
+		ScrapeTimeout:     c.ScrapeTimeout,
+		HonorLabels:       c.HonorLabels,
+		AdditionalLabels:  c.AdditionalLabels,
+		Relabelings:       c.Relabelings,
+		MetricRelabelings: c.MetricRelabelings,
+	}
+}
 
 // OperatorSpec describes configuration options for the operator
 type OperatorSpec struct {
@@ -1050,15 +1089,28 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
 	Env []EnvVar `json:"env,omitempty"`
 
-	// Optional: Custom metrics configuration for NVIDIA DCGM Exporter
+	// Config accepts DCGM Exporter v2 options or a configMap name and key in the Operator namespace.
+	// The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Config *apiextensionsv1.JSON `json:"config,omitempty"`
+
+	// RBAC controls the additional permissions for the ClusterPolicy exporter.
+	RBAC *DCGMExporterRBAC `json:"rbac,omitempty"`
+
+	// Optional: Reference to a Secret key containing the DCGM Exporter web configuration.
+	// The Secret may also contain TLS certificate files referenced by the web configuration.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
-	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="DCGM Exporter web configuration Secret"
+	// +kubebuilder:validation:XValidation:rule="has(self.name) && self.name != ''",message="webConfig.name is required"
+	// +kubebuilder:validation:XValidation:rule="has(self.key) && self.key != ''",message="webConfig.key is required"
+	// +kubebuilder:validation:XValidation:rule="!has(self.optional) || !self.optional",message="webConfig.optional must be false"
+	WebConfig *corev1.SecretKeySelector `json:"webConfig,omitempty"`
 
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceMonitor configuration for NVIDIA DCGM Exporter"
-	ServiceMonitor *ServiceMonitorConfig `json:"serviceMonitor,omitempty"`
+	ServiceMonitor *DCGMExporterServiceMonitorConfig `json:"serviceMonitor,omitempty"`
 
 	// Optional: Service configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1086,7 +1138,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced"
 	HPCJobMapping *DCGMExporterHPCJobMappingConfig `json:"hpcJobMapping,omitempty"`
 
-	// Enable Kubernetes pod labels as Prometheus label dimensions in DCGM exporter metrics.
+	// This setting is deprecated. Use config.sources.kubernetes.pod_labels.enabled.
 	// (Requires cluster-level read access to pods.)
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1094,7 +1146,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:booleanSwitch"
 	EnablePodLabels *bool `json:"enablePodLabels,omitempty"`
 
-	// Enable Kubernetes pod UID as a Prometheus label dimension in DCGM exporter metrics.
+	// This setting is deprecated. Use config.sources.kubernetes.pod_uid.
 	// (Requires cluster-level read access to pods.)
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1102,7 +1154,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:booleanSwitch"
 	EnablePodUID *bool `json:"enablePodUID,omitempty"`
 
-	// Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
+	// This setting is deprecated. Use config.sources.kubernetes.pod_labels.allow.
 	// Empty means all pod labels are included.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1129,14 +1181,10 @@ type DCGMExporterHPCJobMappingConfig struct {
 	Directory string `json:"directory,omitempty"`
 }
 
-// DCGMExporterMetricsConfig defines metrics to be collected by NVIDIA DCGM Exporter
-type DCGMExporterMetricsConfig struct {
-	// ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter
-	// +kubebuilder:validation:Optional
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
-	Name string `json:"name,omitempty"`
+// DCGMExporterRBAC controls permissions for the ClusterPolicy exporter.
+type DCGMExporterRBAC struct {
+	// ReadPods grants Pod read access for pod UID and label enrichment.
+	ReadPods bool `json:"readPods,omitempty"`
 }
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter

@@ -45,12 +45,19 @@ const (
 	ConfigVolumeName = "dcgm-exporter-config"
 	// ConfigAnnotation carries the generated exporter configuration for DownwardAPI projection.
 	ConfigAnnotation = "nvidia.com/dcgm-exporter-config"
+	// WebConfigDirectory is the mount directory for the exporter web configuration and its certificates.
+	WebConfigDirectory = "/etc/dcgm-exporter/operator/web-config"
+	// WebConfigVolumeName names the Secret volume for exporter web TLS and authentication.
+	WebConfigVolumeName = "dcgm-exporter-web-config"
 	// DefaultMetricsFilePath is the default metrics list included in the exporter image.
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
-	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
+	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/" + metricsConfigKey
 	// HealthPortName is the named port used by the exporter HTTP probes.
 	HealthPortName = "health"
+
+	// PodResourcesSocket is the kubelet socket inside either exporter container.
+	PodResourcesSocket = "/var/lib/kubelet/pod-resources/kubelet.sock"
 )
 
 const (
@@ -64,18 +71,20 @@ const (
 
 // ConfigOptions contains settings that the Operator owns in exporter config.
 type ConfigOptions struct {
-	MetricsFilePath  string
-	HostEngine       string
-	HostNetwork      bool
-	PodUID           bool
-	PodLabels        bool
-	PodLabelAllow    []string
-	DRA              bool
-	HPCJobMappingDir string
+	MetricsFilePath   string
+	MetricsConfigName string
+	WebConfigFilePath string
+	HostEngine        string
+	HostNetwork       bool
+	PodUID            bool
+	PodLabels         bool
+	PodLabelAllow     []string
+	DRA               bool
+	HPCJobMappingDir  string
 }
 
-// RenderConfig returns a v2 exporter configuration file.
-func RenderConfig(options ConfigOptions) ([]byte, error) {
+// baseConfig translates shared workload defaults into exporter YAML settings.
+func baseConfig(options ConfigOptions) (map[string]any, error) {
 	defaults, err := DefaultDeploymentDefaults()
 	if err != nil {
 		return nil, err
@@ -87,11 +96,6 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	healthPort, err := defaults.Port(HealthPortName)
 	if err != nil {
 		return nil, err
-	}
-
-	metricsFile := options.MetricsFilePath
-	if metricsFile == "" {
-		metricsFile = DefaultMetricsFilePath
 	}
 
 	draEnrichment := any(false)
@@ -108,22 +112,25 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 		allow = []string{".*"}
 	}
 
+	sources := map[string]any{
+		"kubernetes": map[string]any{"pod_resources_socket": PodResourcesSocket},
+	}
+
 	dcgmSource := map[string]any{}
 	if options.HostEngine != "" {
 		dcgmSource["hostengine"] = options.HostEngine
 	}
-	sources := map[string]any{}
 	if len(dcgmSource) > 0 {
 		sources["dcgm"] = dcgmSource
 	}
-	if options.PodUID || options.PodLabels {
-		sources["kubernetes"] = map[string]any{
-			"pod_uid": options.PodUID,
-			"pod_labels": map[string]any{
-				"enabled": options.PodLabels,
-				"allow":   allow,
-			},
+	if options.PodUID || options.PodLabels || len(options.PodLabelAllow) > 0 {
+		kubernetes := nestedMap(sources, "kubernetes")
+		kubernetes["pod_uid"] = options.PodUID
+		labels := map[string]any{"enabled": options.PodLabels}
+		if len(allow) > 0 {
+			labels["allow"] = allow
 		}
+		kubernetes["pod_labels"] = labels
 	}
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
@@ -137,12 +144,16 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", healthPort)
 	}
 	metricsListenAddress := fmt.Sprintf(":%d", metricsPort)
-	config := map[string]any{
+	server := map[string]any{"listen_health": healthListen}
+	if options.WebConfigFilePath != "" {
+		server["web_config_file"] = options.WebConfigFilePath
+	}
+	return map[string]any{
 		"version": 2,
 		"metrics": []any{
 			map[string]any{
 				"name":  "default",
-				"file":  metricsFile,
+				"file":  options.MetricsFilePath,
 				"every": "30s",
 				"enrichment": map[string]any{
 					"kubernetes": "auto",
@@ -159,12 +170,13 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 				"listen": metricsListenAddress,
 			},
 		},
-		"server": map[string]any{"listen_health": healthListen},
-	}
-	if len(sources) > 0 {
-		config["sources"] = sources
-	}
+		"server":  server,
+		"sources": sources,
+	}, nil
+}
 
+// marshalConfig formats the config projected from the Pod annotation.
+func marshalConfig(config map[string]any) ([]byte, error) {
 	data, err := yaml.Marshal(config)
 	if err != nil {
 		return nil, fmt.Errorf("marshal dcgm-exporter configuration: %w", err)
@@ -191,6 +203,15 @@ func ValidateConfigAnnotation(config []byte, annotations map[string]string) erro
 	return errs.ToAggregate()
 }
 
+// SetConfigAnnotation validates and records the configuration projected into the Pod.
+func SetConfigAnnotation(annotations map[string]string, config []byte) error {
+	if err := ValidateConfigAnnotation(config, annotations); err != nil {
+		return err
+	}
+	annotations[ConfigAnnotation] = string(config)
+	return nil
+}
+
 // ConfigOptionsFromSpec reads Operator settings shared by both exporter modes.
 // Legacy args and environment variables remain on the container and keep their
 // exporter-defined precedence.
@@ -204,11 +225,11 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if spec == nil {
 		return options
 	}
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		options.MetricsFilePath = CustomMetricsFilePath
+	if spec.WebConfig != nil && spec.WebConfig.Name != "" && spec.WebConfig.Key != "" {
+		options.WebConfigFilePath = WebConfigFilePathForKey(spec.WebConfig.Key)
 	}
-	options.PodUID = PodUIDEnabled(spec)
-	options.PodLabels = PodLabelsEnabled(spec)
+	options.PodUID = spec.IsPodUIDEnabled()
+	options.PodLabels = spec.IsPodLabelsEnabled()
 	options.PodLabelAllow = append([]string(nil), spec.PodLabelAllowlistRegex...)
 	if spec.IsHPCJobMappingEnabled() {
 		options.HPCJobMappingDir = spec.GetHPCJobMappingDirectory()
@@ -217,44 +238,13 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 		}
 	}
 
-	remoteHostEngine := hostEngine
-	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
-		remoteHostEngine = value
-	}
-	if isLoopbackHostEngine(remoteHostEngine) {
-		options.HostNetwork = true
-	}
 	return options
-}
-
-// PodUIDEnabled returns whether the effective exporter settings enable pod UID enrichment.
-// Command-line flags take precedence over environment variables, which take
-// precedence over the typed Operator field.
-func PodUIDEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	return effectiveBoolOption(spec.IsPodUIDEnabled(), spec.Args, spec.Env, podUIDEnvName, "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid")
-}
-
-// PodLabelsEnabled returns whether the effective exporter settings enable pod-label enrichment.
-// Command-line flags take precedence over environment variables, which take
-// precedence over the typed Operator field.
-func PodLabelsEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	return effectiveBoolOption(spec.IsPodLabelsEnabled(), spec.Args, spec.Env, podLabelsEnvName, "--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels")
-}
-
-// PodMetadataEnabled reports whether either effective pod metadata option is enabled.
-func PodMetadataEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	return PodUIDEnabled(spec) || PodLabelsEnabled(spec)
 }
 
 // isLoopbackHostEngine checks whether reaching a host engine requires access to the node's
 // loopback network.
 func isLoopbackHostEngine(address string) bool {
+	address = strings.TrimSpace(address)
 	if scheme, rest, ok := strings.Cut(address, "://"); ok {
 		if scheme != "tcp" {
 			return false

@@ -50,15 +50,152 @@ OLM installations continue to deploy one operator replica and do not include the
 
 ## DCGM Exporter 4.10 compatibility
 
-GPU Operator uses the exporter image tag to select the configuration format and health probes. Exporter 4.10.0 and later use version 2 YAML and a dedicated HTTP listener on port 9401. Startup and liveness use `/healthz`, and readiness uses `/readyz`. With host networking, the Operator probes `127.0.0.1:9401`. Earlier releases, unrecognized tags, and digest-only references use the legacy environment and CSV configuration and probe `/health` on the metrics port, 9400.
+GPU Operator selects the configuration and probes from the exporter image tag. Exporter 4.10.0 and later use version 2 YAML. Startup and liveness probe `/healthz`, and readiness probes `/readyz`, on a dedicated HTTP listener on port 9401. With host networking, the Operator probes `127.0.0.1:9401`. Older images and images with unrecognized tags retain the environment and CSV configuration and probe `/health` on the metrics port, 9400.
 
-To use an older image, set `dcgmExporter.version` to its published tag. The Operator updates the image, configuration, and probes together. In NVIDIA paired tags such as `4.7.0-4.9.0-distroless`, the first version is DCGM and the second is the exporter. Keep the published exporter tag on mirrors of 4.10 and later images, for example `4.10.0` or `4.8.0-4.10.0-distroless`. If you enable a separate DCGM host engine, pin the DCGM version that matches the exporter release.
+Keep the published exporter tag when mirroring images. NVIDIA paired tags such as `4.8.0-4.10.0-distroless` list the DCGM version first and the exporter version second. The Operator uses the exporter version. A digest without a tag uses the legacy environment and CSV configuration. To roll back the exporter image, remove v2 overrides and `webConfig` and set `dcgmExporter.version` to the older image tag in one update. If you used the HTTPS example below, remove `dcgmExporter.serviceMonitor.tlsConfig` and `dcgmExporter.serviceMonitor.basicAuth` in that same update to restore HTTP scraping. The Operator switches the image, configuration, and probes together. When running standalone DCGM, pin a DCGM version compatible with the exporter release.
 
-A literal loopback address in a host-engine flag or environment variable enables host networking. With host networking, the metrics listener binds port 9400 on the node. The Operator cannot tell whether a Kubernetes-expanded `--remote-hostengine-info=$(VAR)` argument resolves to loopback. Set `dcgmExporter.hostNetwork: true` when the expanded value points to loopback. If you override the metrics listener through `DCGM_EXPORTER_LISTEN`, set a literal wildcard address on port `9400`. Use `--address` for an address that Kubernetes expands at Pod startup.
+The default PCIe throughput metrics are now `DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND` and `DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND`. They still report bytes per second. Update dashboards and alerts that used `DCGM_FI_PROF_PCIE_TX_BYTES` or `DCGM_FI_PROF_PCIE_RX_BYTES`.
 
-Custom metrics ConfigMaps continue to use the `dcgm-metrics.csv` key. The file is now mounted at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`; update any custom collector setting that refers to the former `/etc/dcgm-exporter/dcgm-metrics.csv` path.
+### Configure exporter 4.10 and later
 
-The default PCIe throughput metric names change to `DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND` and `DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND`. Their values remain rates in bytes per second. Update dashboards and alerts that use the previous `DCGM_FI_PROF_PCIE_TX_BYTES` or `DCGM_FI_PROF_PCIE_RX_BYTES` names.
+Upgrade the ClusterPolicy and GPUCluster CRDs before applying the new fields
+to an existing installation. The default Helm pre-upgrade hook updates both
+schemas. Follow the chart's `--disable-openapi-validation` guidance for that
+upgrade. If the hook is disabled or you apply a CR directly, install the
+matching CRDs first so the API server retains nested exporter settings.
+
+Put exporter YAML under `dcgmExporter.config` in Helm values or `spec.dcgmExporter.config` in either ClusterPolicy or GPUCluster. For example, set the exporter log format and level with these Helm values.
+
+```yaml
+dcgmExporter:
+  config:
+    observability:
+      logs:
+        format: json
+        level: debug
+```
+
+You can also set `config.configMap` to the name and key of a YAML mapping in an immutable ConfigMap in the GPU Operator namespace. Choose one source for exporter YAML. A ConfigMap reference and direct exporter keys cannot be used together. Both sources require a recognizable image tag for exporter 4.10.0 or later. Give write access to referenced ConfigMaps only to administrators you trust to configure the exporter.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dcgm-exporter-config-v1
+  namespace: gpu-operator
+immutable: true
+data:
+  dcgm-exporter.yaml: |
+    observability:
+      logs:
+        format: json
+        level: debug
+```
+
+Select the ConfigMap in either custom resource. In Helm values, use the same `dcgmExporter` block at the top level.
+
+```yaml
+spec:
+  dcgmExporter:
+    config:
+      configMap:
+        name: dcgm-exporter-config-v1
+        key: dcgm-exporter.yaml
+```
+
+The Operator fills in defaults, merges maps by key, and replaces lists. Supply one `metrics` entry with a `name` and either a CSV `file` or a nonempty `fields` list. Omit `every` to use the default collection interval. For example, these Helm values collect two metrics every 15 seconds. The `every` field sets how often the exporter collects metrics. The ServiceMonitor interval controls how often Prometheus scrapes them.
+
+```yaml
+dcgmExporter:
+  config:
+    metrics:
+      - name: default
+        every: 15s
+        fields:
+          - name: DCGM_FI_DEV_GPU_TEMP_CELSIUS
+            prometheus_type: gauge
+            help: GPU temperature in degrees Celsius.
+          - name: DCGM_FI_DEV_GPU_UTIL_RATIO
+            prometheus_type: gauge
+            help: GPU utilization as a ratio.
+```
+
+The Operator projects the merged YAML from a Pod-template annotation into `/etc/dcgm-exporter/operator/config/dcgm-exporter.yaml`. The final YAML counts toward Kubernetes' 256 KiB total limit for Pod annotations, even when the input comes from a ConfigMap. Keep credentials in Secrets. To revise a ConfigMap, create it under a new name and update the reference. A change to the generated YAML updates the DaemonSet Pod template. If the DaemonSet uses `OnDelete`, replace its Pods to pick up the new template.
+
+### Managed settings and legacy inputs
+
+The Operator owns the file selector, version 2 format, the single Prometheus endpoint on wildcard port 9400, and the HTTP health listener on port 9401. It also supplies the paths and settings that match its mounts and managed integrations. If an override conflicts with a required setting, the Operator warns and keeps the required value. Set supported exporter options through the YAML or compatible exporter flags and environment variables. Use `config` for v2 settings and leave `--config-file` and `DCGM_EXPORTER_CONFIG_FILE` to the Operator.
+
+- For ClusterPolicy, set `dcgmExporter.rbac.readPods: true` to grant Pod read access when configuring `config.sources.kubernetes.pod_uid` or `config.sources.kubernetes.pod_labels`. Exporter YAML alone grants no Kubernetes permissions. If a new configuration fails preflight, the Operator keeps the previous exporter workload and its access grants. GPUCluster supplies DRA settings and the access its workload attribution uses.
+- For HPC jobs, enable `dcgmExporter.hpcJobMapping` and set its directory to have the Operator mount the host directory. The Operator supplies the corresponding exporter mapping path.
+- When the Operator manages standalone DCGM, the exporter defaults to `nvidia-dcgm:5555` for ClusterPolicy or `nvidia-dcgm-dra:5555` for GPUCluster. Set `config.sources.dcgm.hostengine` to scrape a different host engine while keeping the Operator-managed DCGM service running. A host-engine flag or environment variable continues to take precedence. Use `dcgmExporter.hostNetwork: true` for a loopback address in YAML or an address that expands to loopback at Pod startup. A literal loopback address in a flag or environment variable enables host networking automatically and exposes the metrics listener on port 9400 of the node.
+
+Before changing the exporter workload or its access grants, the Operator
+checks the source mapping, referenced resources, and settings that need
+Operator-managed wiring. For exporter 4.10 and later, the Operator checks
+that each selected CSV ConfigMap in its namespace exists and contains the
+expected key before rollout. Legacy images retain the previous mount behavior. The selected exporter validates its own schema and web
+policy. To validate the effective file in an environment with the same
+mounts, run `dcgm-exporter config validate /etc/dcgm-exporter/operator/config/dcgm-exporter.yaml`.
+The command checks configuration and local files. A running exporter verifies
+GPU and network access.
+
+Legacy `config.name` still selects a ConfigMap with a `dcgm-metrics.csv` key. In Helm values, `config.create` and `config.data` can still create that ConfigMap. Helm creates the ConfigMap and passes its name to the custom resource. The Operator mounts the CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`. Update any explicit collector option still using the former `/etc/dcgm-exporter/dcgm-metrics.csv` path. The legacy CSV settings can be used with unrelated v2 settings, such as log options. If the v2 YAML selects a different metrics source, the Operator warns and keeps the mounted CSV. To switch to inline fields, remove the legacy CSV keys and clear any
+`--collectors`, `-f`, or `DCGM_EXPORTER_COLLECTORS` overrides. Clear any
+`--configmap-data`, `-m`, or `DCGM_EXPORTER_CONFIGMAP_DATA` source override
+as well, then set `metrics[0].fields`.
+
+The legacy fields `enablePodUID`, `enablePodLabels`, and `podLabelAllowlistRegex` retain their behavior. Enabling Pod UID or labels continues to grant the required Pod access. For exporter 4.10 and later, explicitly using legacy CSV or Pod metadata settings produces a deprecation warning. For new v2 configurations, use `sources.kubernetes.pod_uid`, `sources.kubernetes.pod_labels.enabled`, and `sources.kubernetes.pod_labels.allow`, with the ClusterPolicy RBAC opt-in when needed.
+
+### Scrape metrics over HTTPS
+
+For exporter 4.10 and later, use `dcgmExporter.webConfig` to select a web policy from a Secret in the GPU Operator namespace. Include the server certificate and key in the same Secret. The Operator mounts the Secret at `/etc/dcgm-exporter/operator/web-config` and selects the web policy in the merged YAML. The exporter serves `/metrics` over HTTPS while the kubelet probes the dedicated HTTP health listener. For the ServiceMonitor example, install the Prometheus Operator and its ServiceMonitor CRD. The web Secret files are mounted with mode `0440`. If you run the exporter as a non-root user, configure the Pod to give that user read access to the mounted files.
+
+Save this web policy as `web-config.yaml` and replace `BCRYPT_PASSWORD_HASH` with the bcrypt hash of the scrape password.
+
+```yaml
+tls_server_config:
+  cert_file: /etc/dcgm-exporter/operator/web-config/tls.crt
+  key_file: /etc/dcgm-exporter/operator/web-config/tls.key
+basic_auth_users:
+  prometheus: "BCRYPT_PASSWORD_HASH"
+```
+
+Create the exporter Secret and a separate Secret containing the CA certificate that signed the exporter's server certificate and the Prometheus scrape credentials. Store `prometheus` in the `username` file and the corresponding password in the `password` file.
+
+```sh
+kubectl -n gpu-operator create secret generic dcgm-exporter-web-config-v1 \
+  --from-file=web-config.yaml --from-file=tls.crt --from-file=tls.key
+kubectl -n gpu-operator create secret generic dcgm-exporter-scrape \
+  --from-file=ca.crt --from-file=username --from-file=password
+```
+
+Configure the web policy and ServiceMonitor in the custom resource. Set `serverName` to a DNS name on the certificate. This example uses the ClusterPolicy Service DNS name. For GPUCluster, use `nvidia-dcgm-exporter-dra.gpu-operator.svc` if that is the name on the certificate.
+
+```yaml
+spec:
+  dcgmExporter:
+    webConfig:
+      name: dcgm-exporter-web-config-v1
+      key: web-config.yaml
+    serviceMonitor:
+      enabled: true
+      tlsConfig:
+        serverName: nvidia-dcgm-exporter.gpu-operator.svc
+        ca:
+          secret:
+            name: dcgm-exporter-scrape
+            key: ca.crt
+      basicAuth:
+        username:
+          name: dcgm-exporter-scrape
+          key: username
+        password:
+          name: dcgm-exporter-scrape
+          key: password
+```
+
+Either ServiceMonitor option selects HTTPS for scraping. Enable TLS in the exporter web policy, and enable Basic Authentication there when using `basicAuth`. Prometheus reads the CA and credentials from Secrets in the ServiceMonitor's namespace, which is the GPU Operator namespace. When `tlsConfig` is omitted, Prometheus uses its normal certificate verification.
 
 
 ## Product Documentation

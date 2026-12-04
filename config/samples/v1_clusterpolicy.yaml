@@ -45,9 +45,41 @@ spec:
 
   dcgmExporter:
     enabled: true
-    # configmap name for custom dcgm metrics
-    config:
-      name: ""
+    # Optional exporter YAML for 4.10 and later.
+    # config:
+    #   observability:
+    #     logs:
+    #       format: json
+    #       level: debug
+    # Or replace the exporter YAML keys with an immutable ConfigMap reference.
+    # Put the ConfigMap in the GPU Operator namespace. Use a new name for each revision.
+    # config:
+    #   configMap:
+    #     name: dcgm-exporter-config-v1
+    #     key: dcgm-exporter.yaml
+    # Grant Pod read access when exporter YAML enables Pod UID or labels.
+    # rbac:
+    #   readPods: true
+    # Optional web config and certificate files from a Secret in the Operator namespace.
+    # The selected key is the web-config file; the Secret may also contain tls.crt and tls.key.
+    # webConfig:
+    #   name: dcgm-exporter-web-config-v1
+    #   key: web-config.yaml
+    # serviceMonitor:
+    #   enabled: true
+    #   tlsConfig:
+    #     serverName: nvidia-dcgm-exporter.gpu-operator.svc
+    #     ca:
+    #       secret:
+    #         name: dcgm-exporter-prometheus-ca
+    #         key: ca.crt
+    #   basicAuth:
+    #     username:
+    #       name: dcgm-exporter-prometheus-auth
+    #       key: username
+    #     password:
+    #       name: dcgm-exporter-prometheus-auth
+    #       key: password
 
   gds:
     enabled: false

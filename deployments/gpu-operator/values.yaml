@@ -350,12 +350,13 @@ dcgmExporter:
   # hpcJobMapping:
   #   enabled: true
   #   directory: /var/lib/dcgm-exporter/job-mapping
-  # Enrich GPU metrics with pod metadata (UID, labels).
-  # Both flags are opt-in. When either is true, the operator creates a
-  # cluster-scoped ClusterRole/ClusterRoleBinding granting pods get/list/watch.
-  # Use podLabelAllowlistRegex to bound Prometheus cardinality.
-  enablePodLabels: false
-  enablePodUID: false
+  # Allow the exporter to read Pods across namespaces for Kubernetes enrichment.
+  # Under ClusterPolicy, set readPods to true when enabling Pod labels or UIDs in config.
+  # rbac:
+  #   readPods: true
+  # Deprecated Pod metadata options. Use config.sources.kubernetes instead.
+  # enablePodLabels: false
+  # enablePodUID: false
   # podLabelAllowlistRegex:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
@@ -380,29 +381,60 @@ dcgmExporter:
     #   regex: (.+)
     #   targetLabel: namespace
     #   action: replace
-  # DCGM Exporter configuration
-  # This block is used to configure DCGM Exporter to emit a customized list of metrics.
-  # Use "name" to either point to an existing ConfigMap or to create a new one with a
-  # list of configurations (i.e with create=true).
-  # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
-  # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
-  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`.
-  # If `DCGM_EXPORTER_COLLECTORS`, `--collectors`, or `-f` explicitly uses the former
-  # `/etc/dcgm-exporter/dcgm-metrics.csv` path, update the override to the new mount path above.
-  # Use "data" to build an integrated ConfigMap from a set of custom metrics as
-  # part of the chart. An example of some custom metrics are shown below. Note that
-  # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.
+    # Set tlsConfig to make Prometheus use HTTPS and verify the exporter certificate.
+    # tlsConfig:
+    #   serverName: nvidia-dcgm-exporter.gpu-operator.svc
+    #   ca:
+    #     secret:
+    #       name: dcgm-exporter-ca
+    #       key: ca.crt
+    # Set basicAuth to read scrape credentials from Secrets in the exporter ServiceMonitor's namespace.
+    # basicAuth:
+    #   username:
+    #     name: dcgm-exporter-scrape
+    #     key: username
+    #   password:
+    #     name: dcgm-exporter-scrape
+    #     key: password
+  # Override DCGM Exporter 4.10+ settings by placing exporter YAML directly under config.
+  # Set metrics[].every to change collection frequency. serviceMonitor.interval controls scraping.
   # config:
-    # name: custom-dcgm-exporter-metrics
-    # create: true
-    # data: |-
-      # Format
-      # If line starts with a '#' it is considered a comment
-      # DCGM FIELD, Prometheus metric type, help message
+  #   sources:
+  #     kubernetes:
+  #       pod_uid: true
+  #       pod_labels:
+  #         enabled: true
+  #         allow: ["^app$"]
+  #   observability:
+  #     logs:
+  #       format: json
 
-      # Clocks
-      # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
-      # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
+  # Alternatively, read overrides from an immutable ConfigMap in the Operator namespace.
+  # Use a new ConfigMap name for each revision. With OnDelete, replace exporter Pods to apply it.
+  # config:
+  #   configMap:
+  #     name: exporter-tuning-v1
+  #     key: exporter.yaml
+
+  # Deprecated custom metrics CSV settings. Use config.metrics with DCGM Exporter 4.10+.
+  # The ConfigMap must be in the release namespace and contain the key dcgm-metrics.csv.
+  # Helm can create it from create and data. The Operator mounts it at
+  # /etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv. Update any arguments or environment
+  # variables that explicitly set the former /etc/dcgm-exporter/dcgm-metrics.csv path.
+  # config:
+  #   name: custom-dcgm-exporter-metrics
+  #   create: true
+  #   data: |-
+  #     DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
+  #     DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
+
+  # Reference a Secret containing the exporter web configuration and any server certificate
+  # files it names. The selected key is mounted under
+  # /etc/dcgm-exporter/operator/web-config. The exporter probes remain on HTTP.
+  webConfig:
+    name: ""
+    key: ""
+
 gfd:
   enabled: true
   repository: nvcr.io/nvidia

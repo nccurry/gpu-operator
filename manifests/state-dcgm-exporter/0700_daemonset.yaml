@@ -73,9 +73,9 @@ spec:
         {{- if .DCGMExporter.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DCGMExporter.Spec.ImagePullPolicy }}
         {{- end }}
-        {{- if .DCGMExporter.Spec.Args }}
+        {{- if .Args }}
         args:
-        {{- range .DCGMExporter.Spec.Args }}
+        {{- range .Args }}
         - {{ . | quote }}
         {{- end }}
         {{- end }}
@@ -109,13 +109,14 @@ spec:
         {{- with .ConfigVolumeMount }}
         - {{ . | toJson }}
         {{- end }}
+        {{- with .WebConfigMount }}
+        - {{ . | toJson }}
+        {{- end }}
         - name: pod-gpu-resources
           readOnly: true
           mountPath: /var/lib/kubelet/pod-resources
-        {{- if .MetricsConfigName }}
-        - name: metrics-config
-          readOnly: true
-          mountPath: {{ .MetricsConfigMountDirectory }}
+        {{- with .MetricsConfigMount }}
+        - {{ . | toJson }}
         {{- end }}
         {{- if .HPCJobMappingDir }}
         - name: hpc-job-mapping
@@ -126,16 +127,14 @@ spec:
       {{- with .ConfigVolume }}
       - {{ . | toJson }}
       {{- end }}
+      {{- with .WebConfigVolume }}
+      - {{ . | toJson }}
+      {{- end }}
       - name: pod-gpu-resources
         hostPath:
           path: {{ .PodResourcesDir }}
-      {{- if .MetricsConfigName }}
-      - name: metrics-config
-        configMap:
-          name: {{ .MetricsConfigName }}
-          items:
-          - key: dcgm-metrics.csv
-            path: dcgm-metrics.csv
+      {{- with .MetricsConfigVolume }}
+      - {{ . | toJson }}
       {{- end }}
       {{- if .HPCJobMappingDir }}
       - name: hpc-job-mapping

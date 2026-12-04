@@ -18,13 +18,17 @@ package gpuoperator
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -42,6 +46,226 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err)
 			require.Contains(t, string(out), "operator.replicaCount must be at least 1")
+		})
+	}
+}
+
+// TestExporterConfigValues checks how both chart modes pass new and legacy settings to the Operator.
+func TestExporterConfigValues(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	const csvName = "true"
+	const csvData = "DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz)."
+	tests := map[string]struct {
+		values  string
+		want    map[string]any
+		wantCSV bool
+	}{
+		"defaults": {},
+		"missing and empty maps in saved values": {
+			values: "dcgmExporter: {config: {}, rbac: null, webConfig: null}",
+		},
+		"direct YAML": {
+			values: `
+dcgmExporter:
+  rbac: {readPods: true}
+  config:
+    metrics:
+    - name: gpu
+      every: 10s
+      entities: [gpu, mig]
+    sources:
+      kubernetes:
+        pod_uid: true
+        pod_labels: {enabled: false, allow: ["^app$"]}
+    observability: {logs: {format: json, level: "true"}}
+`,
+			want: map[string]any{
+				"rbac": map[string]any{"readPods": true},
+				"config": map[string]any{
+					"metrics": []any{map[string]any{
+						"name": "gpu", "every": "10s", "entities": []any{"gpu", "mig"},
+					}},
+					"sources": map[string]any{
+						"kubernetes": map[string]any{
+							"pod_uid": true, "pod_labels": map[string]any{"enabled": false, "allow": []any{"^app$"}},
+						},
+					},
+					"observability": map[string]any{"logs": map[string]any{"format": "json", "level": "true"}},
+				},
+			},
+		},
+		"ConfigMap and web references": {
+			values: `
+dcgmExporter:
+  rbac: {readPods: false}
+  config:
+    configMap: {name: exporter-config, key: "true"}
+  webConfig: {name: exporter-web, key: "false"}
+`,
+			want: map[string]any{
+				"rbac":      map[string]any{"readPods": false},
+				"config":    map[string]any{"configMap": map[string]any{"name": "exporter-config", "key": "true"}},
+				"webConfig": map[string]any{"name": "exporter-web", "key": "false"},
+			},
+		},
+		"legacy CSV with YAML overrides": {
+			values: fmt.Sprintf(`
+dcgmExporter:
+  enablePodLabels: true
+  enablePodUID: true
+  podLabelAllowlistRegex: ["^app$"]
+  config:
+    name: %q
+    create: true
+    data: |-
+      %s
+    observability: {logs: {format: json}}
+`, csvName, csvData),
+			want: map[string]any{
+				"enablePodLabels":        true,
+				"enablePodUID":           true,
+				"podLabelAllowlistRegex": []any{"^app$"},
+				"config": map[string]any{
+					"name":          csvName,
+					"observability": map[string]any{"logs": map[string]any{"format": "json"}},
+				},
+			},
+			wantCSV: true,
+		},
+		"existing legacy CSV with explicit false and empty switches": {
+			values: `
+dcgmExporter:
+  enablePodLabels: false
+  enablePodUID: false
+  podLabelAllowlistRegex: []
+  config: {name: "true", create: false, data: ""}
+`,
+			want: map[string]any{
+				"enablePodLabels":        false,
+				"enablePodUID":           false,
+				"podLabelAllowlistRegex": []any{},
+				"config":                 map[string]any{"name": csvName},
+			},
+		},
+	}
+	for kind, gpuClusterEnabled := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
+		t.Run(kind, func(t *testing.T) {
+			for name, test := range tests {
+				t.Run(name, func(t *testing.T) {
+					values := fmt.Sprintf(`
+clusterPolicy: {deployCR: %t}
+gpuCluster: {deployCR: %t}
+driver: {nvidiaDriverCRD: {enabled: true}}
+%s
+`, !gpuClusterEnabled, gpuClusterEnabled, test.values)
+					cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+						"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
+					cmd.Stdin = strings.NewReader(values)
+					output, err := cmd.CombinedOutput()
+					require.NoError(t, err, string(output))
+
+					exporter, csv := readExporterChartObjects(t, string(output), kind, csvName)
+					require.Equal(t, true, exporter["enabled"])
+					require.Equal(t, "dcgm-exporter", exporter["image"])
+					for _, key := range []string{"config", "rbac", "enablePodLabels", "enablePodUID", "podLabelAllowlistRegex", "webConfig"} {
+						if want, present := test.want[key]; present {
+							require.Equal(t, want, exporter[key], key)
+						} else {
+							require.NotContains(t, exporter, key)
+						}
+					}
+					if test.wantCSV {
+						require.NotNil(t, csv)
+						require.Equal(t, "gpu-operator", csv.Namespace)
+						require.Equal(t, map[string]string{"dcgm-metrics.csv": csvData + "\n"}, csv.Data)
+					} else {
+						require.Nil(t, csv)
+					}
+				})
+			}
+		})
+	}
+}
+
+// readExporterChartObjects finds the exporter settings and its optional legacy metrics ConfigMap.
+func readExporterChartObjects(t *testing.T, output, kind, csvName string) (map[string]any, *corev1.ConfigMap) {
+	t.Helper()
+
+	var exporter map[string]any
+	var csv *corev1.ConfigMap
+	for doc := range strings.SplitSeq(output, "\n---\n") {
+		var meta metav1.PartialObjectMetadata
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
+		switch meta.Kind {
+		case "ClusterPolicy", "GPUCluster":
+			require.Equal(t, kind, meta.Kind)
+			require.Nil(t, exporter)
+			var resource struct {
+				Spec struct {
+					DCGMExporter map[string]any
+				}
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(doc), &resource))
+			exporter = resource.Spec.DCGMExporter
+		case "ConfigMap":
+			if meta.Name != csvName {
+				continue
+			}
+			csv = &corev1.ConfigMap{}
+			require.NoError(t, yaml.Unmarshal([]byte(doc), csv))
+		}
+	}
+	return exporter, csv
+}
+
+// TestLegacyExporterCSVRejectsInvalidName checks invalid names before the chart creates a ConfigMap.
+func TestLegacyExporterCSVRejectsInvalidName(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for _, name := range []string{"Invalid/name", "123"} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+			cmd.Stdin = strings.NewReader(fmt.Sprintf("dcgmExporter: {config: {name: %s}}", name))
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "dcgmExporter.config.name must be a valid ConfigMap name")
+		})
+	}
+}
+
+// TestExporterWebConfigRejectsInvalidSelector requires a name, a key, and a non-optional Secret.
+func TestExporterWebConfigRejectsInvalidSelector(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for kind, gpuClusterEnabled := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
+		t.Run(kind, func(t *testing.T) {
+			for selector, want := range map[string]string{
+				"name: web-v1":         "dcgmExporter.webConfig.key is required",
+				"key: web-config.yaml": "dcgmExporter.webConfig.name is required",
+				"name: web-v1, key: web-config.yaml, optional: true": "dcgmExporter.webConfig cannot be optional",
+			} {
+				t.Run(selector, func(t *testing.T) {
+					values := fmt.Sprintf(`
+clusterPolicy: {deployCR: %t}
+gpuCluster: {deployCR: %t}
+driver: {nvidiaDriverCRD: {enabled: true}}
+dcgmExporter: {webConfig: {%s}}
+`, !gpuClusterEnabled, gpuClusterEnabled, selector)
+					cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+						"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
+					cmd.Stdin = strings.NewReader(values)
+					output, err := cmd.CombinedOutput()
+					require.Error(t, err)
+					require.Contains(t, string(output), want)
+				})
+			}
 		})
 	}
 }
@@ -179,6 +403,31 @@ operator:
 		t.Run(name, func(t *testing.T) {
 			deployment, pdb := renderChart(t, tc.values)
 			tc.check(t, deployment, pdb)
+		})
+	}
+}
+
+// TestExporterConfigPreservesNestedKeys checks that the packaged CRDs keep exporter YAML.
+func TestExporterConfigPreservesNestedKeys(t *testing.T) {
+	for _, name := range []string{"nvidia.com_clusterpolicies.yaml", "nvidia.com_gpuclusters.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("crds", name))
+			require.NoError(t, err)
+
+			var crd apiextensionsv1.CustomResourceDefinition
+			require.NoError(t, yaml.Unmarshal(data, &crd))
+			require.NotEmpty(t, crd.Spec.Versions)
+
+			for _, version := range crd.Spec.Versions {
+				spec := version.Schema.OpenAPIV3Schema.Properties["spec"]
+				exporter := spec.Properties["dcgmExporter"]
+				config := exporter.Properties["config"]
+
+				require.Equal(t, "object", config.Type)
+				require.NotNil(t, config.XPreserveUnknownFields)
+				require.True(t, *config.XPreserveUnknownFields)
+				require.NotContains(t, exporter.Properties, "nativeConfig")
+			}
 		})
 	}
 }

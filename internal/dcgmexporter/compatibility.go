@@ -122,8 +122,26 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 }
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
-func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
+func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) (ResolvedConfig, error) {
+	resolved := ResolvedConfig{Options: options}
+	legacyOptions := append(resolved.sharedOptions(), listenerOption(legacyMetricsPort),
+		protectedOption{configMapDataEnvName, configMapDataFlags, false, "none", nil})
+	if err := resolved.filterOptions(spec, legacyOptions); err != nil {
+		return ResolvedConfig{}, err
+	}
+
+	resolved.Options.PodUID = effectiveBoolOption(options.PodUID, resolved.effectiveArgs, resolved.effectiveEnv, podUIDEnvName, podUIDFlags...)
+	resolved.Options.PodLabels = effectiveBoolOption(options.PodLabels, resolved.effectiveArgs, resolved.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
+
+	hostEngine := options.HostEngine
+	if value, explicit := effectiveStringOption(resolved.effectiveArgs, resolved.effectiveEnv, remoteHostEngineEnvName, remoteHostEngineFlags...); explicit {
+		hostEngine = value
+	}
+	if isLoopbackHostEngine(hostEngine) {
+		resolved.Options.HostNetwork = true
+	}
+
+	resolved.Env = legacyEnv(resolved.Options, resolved.Env)
 	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
-	return resolved
+	return resolved, nil
 }
