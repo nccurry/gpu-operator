@@ -17,9 +17,9 @@
 package dcgmexporter
 
 import (
-	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,59 +29,156 @@ import (
 const (
 	metricsListenEnvName     = "DCGM_EXPORTER_LISTEN"
 	metricsCollectorsEnvName = "DCGM_EXPORTER_COLLECTORS"
+	configMapDataEnvName     = "DCGM_EXPORTER_CONFIGMAP_DATA"
 	webConfigFileEnvName     = "DCGM_EXPORTER_WEB_CONFIG_FILE"
+	hpcMappingEnvName        = "DCGM_HPC_JOB_MAPPING_DIR"
+	enableDRAEnvName         = "KUBERNETES_ENABLE_DRA"
+	kubernetesEnvName        = "DCGM_EXPORTER_KUBERNETES"
+	containerLabelsEnvName   = "DCGM_EXPORTER_CONTAINER_LABELS"
 )
 
-var kubernetesEnvExpansion = regexp.MustCompile(`\$\([A-Za-z_][A-Za-z0-9_]*\)`)
+var (
+	kubeletVariable       = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
+	remoteHostEngineFlags = []string{"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"}
+	collectorsFlags       = []string{"--collectors", "-collectors", "--f", "-f"}
+	configMapDataFlags    = []string{"--configmap-data", "-configmap-data", "--m", "-m"}
+	hpcMappingFlags       = []string{"--hpc-job-mapping-dir", "-hpc-job-mapping-dir"}
+	enableDRAFlags        = []string{"--kubernetes-enable-dra", "-kubernetes-enable-dra"}
+	kubernetesFlags       = []string{"--kubernetes", "-kubernetes", "--k", "-k"}
+	containerLabelsFlags  = []string{"--container-labels", "-container-labels"}
+	podUIDFlags           = []string{"--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid"}
+	podLabelsFlags        = []string{"--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels"}
+)
 
-// ValidateConfigFileSelection rejects user settings that replace the
-// Operator-generated v2 configuration file.
-func ValidateConfigFileSelection(args []string, env []gpuv1.EnvVar) error {
-	for _, arg := range args {
+type protectedOption struct {
+	envName      string
+	flags        []string
+	boolean      bool
+	managedValue string
+	accepts      func(string) bool
+}
+
+// protectOptions drops explicit options that can override deployment wiring after YAML loads.
+func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec, metricsPort int32) {
+	collectorPath := r.Options.MetricsFilePath
+	hpcMount := r.Options.HPCJobMappingDir
+	options := []protectedOption{
+		{ConfigFileEnvName, []string{"--config-file", "-config-file"}, false, ConfigFilePath, exactOption(ConfigFilePath)},
+		listenerOption(metricsPort),
+		{webConfigFileEnvName, []string{"--web-config-file", "-web-config-file"}, false, r.Options.WebConfigFilePath, exactOption(r.Options.WebConfigFilePath)},
+		{"DCGM_EXPORTER_SYSTEMD_SOCKET", []string{"--web-systemd-socket", "-web-systemd-socket"}, true, "false", func(value string) bool {
+			enabled, err := strconv.ParseBool(value)
+			return err == nil && !enabled
+		}},
+		{"DCGM_POD_RESOURCES_KUBELET_SOCKET", []string{"--pod-resources-kubelet-socket", "-pod-resources-kubelet-socket"}, false, PodResourcesSocket, exactOption(PodResourcesSocket)},
+		{metricsCollectorsEnvName, collectorsFlags, false, collectorPath, func(value string) bool {
+			if r.Options.MetricsConfigName != "" {
+				return value == collectorPath
+			}
+			return value != "" && value != oldMetricsFilePath
+		}},
+		{configMapDataEnvName, configMapDataFlags, false, collectorPath, func(value string) bool {
+			return r.Options.MetricsConfigName == "" || !usesConfigMapData(value)
+		}},
+		{hpcMappingEnvName, hpcMappingFlags, false, hpcMount, func(value string) bool {
+			return hpcMount == "" || value == "" || value == hpcMount
+		}},
+		{remoteHostEngineEnvName, remoteHostEngineFlags, false, r.Options.HostEngine, func(value string) bool {
+			return strings.TrimSpace(value) != ""
+		}},
+	}
+
+	r.filterOptions(spec, options)
+	r.Env = slices.DeleteFunc(r.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == ConfigFileEnvName })
+	if _, _, explicit := effectiveStringOption(r.Args, nil, "", collectorsFlags...); explicit {
+		// The exporter otherwise treats the ConfigMap variable as a second metric source.
+		r.Env = slices.DeleteFunc(r.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == configMapDataEnvName })
+	}
+}
+
+// listenerOption keeps the Service on the same metrics port for both exporter versions.
+func listenerOption(port int32) protectedOption {
+	return protectedOption{
+		envName:      metricsListenEnvName,
+		flags:        []string{"--address", "-address", "--a", "-a"},
+		managedValue: ":" + strconv.Itoa(int(port)),
+		accepts:      func(value string) bool { return serviceAddress(value, port) },
+	}
+}
+
+// filterOptions removes incompatible inputs without changing the other exporter options.
+func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []protectedOption) {
+	for _, variable := range spec.Env {
+		index := slices.IndexFunc(options, func(option protectedOption) bool { return option.envName == variable.Name })
+		if index >= 0 && !options[index].accepts(variable.Value) {
+			r.Warnings = append(r.Warnings, ConfigWarning{Field: variable.Name, ManagedValue: options[index].managedValue})
+			continue
+		}
+		r.Env = append(r.Env, variable)
+	}
+
+	for i := 0; i < len(spec.Args); i++ {
+		start := i
+		arg := spec.Args[i]
 		if arg == "--" {
+			r.Args = append(r.Args, spec.Args[i:]...)
 			break
 		}
-		if arg == "--config-file" || arg == "-config-file" ||
-			strings.HasPrefix(arg, "--config-file=") || strings.HasPrefix(arg, "-config-file=") {
-			return fmt.Errorf("dcgmExporter.args selects a separate config file with %s; remove it and move supported settings to GPU Operator fields", arg)
+
+		flag, value, hasValue := strings.Cut(arg, "=")
+		index := slices.IndexFunc(options, func(option protectedOption) bool { return slices.Contains(option.flags, flag) })
+		if index >= 0 {
+			option := options[index]
+			if !hasValue {
+				switch {
+				case option.boolean:
+					value = "true"
+				case i+1 < len(spec.Args):
+					i++
+					value = spec.Args[i]
+				}
+			}
+			checkedValue := value
+			if option.envName == metricsListenEnvName {
+				checkedValue = expandLiteralEnv(value, r.Env)
+			}
+			if !option.accepts(checkedValue) {
+				r.Warnings = append(r.Warnings, ConfigWarning{Field: flag, ManagedValue: option.managedValue})
+				continue
+			}
 		}
+		r.Args = append(r.Args, spec.Args[start:i+1]...)
 	}
-	for _, variable := range env {
-		if variable.Name == ConfigFileEnvName {
-			return fmt.Errorf("dcgmExporter.env sets %s; remove it and move supported settings to GPU Operator fields", ConfigFileEnvName)
-		}
-	}
-	return nil
 }
 
-// ValidateUserOverrides accepts settings that keep the Operator-managed
-// Service, config file, and custom metrics mount usable.
-func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
-	if err := ValidateConfigFileSelection(args, env); err != nil {
-		return err
+// expandLiteralEnv checks Kubelet substitutions for the metrics listener against known literals.
+func expandLiteralEnv(value string, env []gpuv1.EnvVar) string {
+	if strings.Contains(value, "$$") {
+		return value
 	}
-	metricsPort, err := DefaultMetricsPort()
-	if err != nil {
-		return err
-	}
-	if value, source, explicit := effectiveStringOption(args, env, metricsListenEnvName, "--address", "-address", "--a", "-a"); explicit && !serviceAddressOverride(value, strings.HasPrefix(source, "-"), metricsPort) {
-		return fmt.Errorf("%s sets metrics listener %q, which conflicts with the Operator Service because it does not match the Operator-managed container port %d; keep a wildcard listener on port %d", source, value, metricsPort, metricsPort)
-	}
-	if value, source, explicit := effectiveStringOption(args, env, metricsCollectorsEnvName, "--collectors", "-collectors", "--f", "-f"); explicit && value == oldMetricsFilePath {
-		return fmt.Errorf("%s selects the former custom metrics path %q; use %q", source, oldMetricsFilePath, CustomMetricsFilePath)
-	}
-	return nil
+
+	return kubeletVariable.ReplaceAllStringFunc(value, func(reference string) string {
+		name := reference[2 : len(reference)-1]
+		for _, variable := range slices.Backward(env) {
+			if variable.Name == name {
+				if !strings.Contains(variable.Value, "$") {
+					return variable.Value
+				}
+				break
+			}
+		}
+		return reference
+	})
 }
 
-// ValidateWebConfigOverride keeps explicit legacy web-config options aligned with a projected Secret.
-func ValidateWebConfigOverride(args []string, env []gpuv1.EnvVar, selectedPath string) error {
-	if selectedPath == "" {
-		return nil
-	}
-	if value, source, explicit := effectiveStringOption(args, env, webConfigFileEnvName, "--web-config-file", "-web-config-file"); explicit && value != selectedPath {
-		return fmt.Errorf("%s selects web config file %q, but dcgmExporter.webConfig projects %q", source, value, selectedPath)
-	}
-	return nil
+// exactOption compares an env or flag value with a managed setting.
+func exactOption(want string) func(string) bool {
+	return func(value string) bool { return value == want }
+}
+
+// usesConfigMapData checks the exporter's legacy unset values.
+func usesConfigMapData(value string) bool {
+	return value != "" && value != "none"
 }
 
 // effectiveStringOption reads an exporter setting from the environment and then applies matching
@@ -163,31 +260,6 @@ func serviceAddress(address string, metricsPort int32) bool {
 		return false
 	}
 	return wildcardHost(host)
-}
-
-// serviceAddressOverride also accepts command arguments whose address Kubernetes fills in when
-// the Pod starts.
-func serviceAddressOverride(address string, allowKubernetesExpansion bool, metricsPort int32) bool {
-	// Require a literal address when the setting comes from an environment override.
-	if !allowKubernetesExpansion || !kubernetesEnvExpansion.MatchString(address) {
-		return serviceAddress(address, metricsPort)
-	}
-
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		matches := kubernetesEnvExpansion.FindAllStringIndex(address, -1)
-		return len(matches) == 1 && matches[0][0] == 0 && matches[0][1] == len(address)
-	}
-
-	hostAllowed := wildcardHost(host) || kubernetesEnvExpansion.MatchString(host)
-	if !hostAllowed {
-		return false
-	}
-	if kubernetesEnvExpansion.MatchString(port) {
-		return true
-	}
-	portNumber, err := strconv.Atoi(port)
-	return err == nil && portNumber == int(metricsPort)
 }
 
 // wildcardHost reports whether an address listens on all network interfaces.
