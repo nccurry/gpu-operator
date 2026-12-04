@@ -174,6 +174,19 @@ func TestDCGMExporterRolloutSettings(t *testing.T) {
 			wantStrategy:   appsv1.RollingUpdateDaemonSetStrategyType,
 			wantLimit:      new(intstr.FromString("25%")),
 		},
+		"full rolling update": {
+			maxUnavailable: "100%",
+			wantStrategy:   appsv1.RollingUpdateDaemonSetStrategyType,
+			wantLimit:      new(intstr.FromString("100%")),
+		},
+		"zero limit": {
+			maxUnavailable: "0",
+			wantError:      true,
+		},
+		"percentage above 100": {
+			maxUnavailable: "101%",
+			wantError:      true,
+		},
 		"invalid limit": {
 			maxUnavailable: "abc%",
 			wantError:      true,
