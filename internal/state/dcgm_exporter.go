@@ -18,7 +18,6 @@ package state
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"path/filepath"
 
@@ -129,7 +128,6 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		if err != nil {
 			return nil, err
 		}
-		configOptions.HostNetwork = nativeConfig.Features.HostNetwork
 	}
 	containerDefaults := &corev1.Container{}
 	if dedicatedHealth {

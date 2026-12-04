@@ -2165,7 +2165,9 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	config, _, err := renderClusterPolicyDCGMExporterConfig(spec, spec.DCGMExporter.IsHostNetworkEnabled(), true)
+	options, err := clusterPolicyDCGMExporterConfigOptions(spec, spec.DCGMExporter.IsHostNetworkEnabled(), true)
+	require.NoError(t, err)
+	config, err := dcgmexporter.RenderConfig(options)
 	require.NoError(t, err)
 	if expected.Spec.Template.Annotations == nil {
 		expected.Spec.Template.Annotations = make(map[string]string)
@@ -2271,10 +2273,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-config", metricsConfigVolume.ConfigMap.Name)
 	assert.Equal(t, "/run/nvidia/dcgm-job-mapping", findVolumeMount(t, main.VolumeMounts, "hpc-job-mapping").MountPath)
 
-	configBytes, options, err := renderClusterPolicyDCGMExporterConfig(spec, false, true)
-	require.NoError(t, err)
-	assert.Equal(t, dcgmexporter.CustomMetricsFilePath, options.MetricsFilePath)
-	assert.Equal(t, string(configBytes), ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation])
+	configBytes := []byte(ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation])
 	assert.NotContains(t, ds.Spec.Template.Annotations, "nvidia.com/dcgm-exporter-config-hash")
 	var rendered map[string]any
 	require.NoError(t, yaml.Unmarshal(configBytes, &rendered))

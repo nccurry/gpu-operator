@@ -795,8 +795,6 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 		logger.Error(err, "Failed to apply common Daemonset transformation", "resource", obj.Name)
 		return err
 	}
-	// Make global annotations visible to DCGM Exporter's reserved-key and size checks.
-	applyCommonDaemonsetAnnotations(obj, &n.singleton.Spec.Daemonsets)
 
 	// transform the host-root and host-dev-char volumes if a custom host root is configured with the operator
 	transformForHostRoot(obj, n.singleton.Spec.HostPaths.RootFS)
@@ -829,10 +827,6 @@ func applyCommonDaemonsetMetadata(obj *appsv1.DaemonSet, dsSpec *gpuv1.Daemonset
 		applyCommonDaemonsetLabel(obj, labelKey, labelValue, logger)
 	}
 
-	applyCommonDaemonsetAnnotations(obj, dsSpec)
-}
-
-func applyCommonDaemonsetAnnotations(obj *appsv1.DaemonSet, dsSpec *gpuv1.DaemonsetsSpec) {
 	if len(dsSpec.Annotations) == 0 {
 		return
 	}
@@ -1877,21 +1871,6 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
-func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, error) {
-	options, err := clusterPolicyDCGMExporterConfigOptions(config, hostNetwork, dedicatedHealth)
-	if err != nil {
-		return nil, dcgmexporter.ConfigOptions{}, err
-	}
-	if !dedicatedHealth {
-		return nil, options, nil
-	}
-	data, err := dcgmexporter.RenderConfig(options)
-	if err != nil {
-		return nil, options, err
-	}
-	return data, options, nil
-}
-
 func clusterPolicyDCGMExporterConfigOptions(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) (dcgmexporter.ConfigOptions, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
@@ -1937,7 +1916,6 @@ func resolveClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, n C
 		if nativeConfig.Features.KubernetesAPI && !isRBACEnabled("nvidia-dcgm-exporter-read-pods", config) {
 			return nil, options, nil, nil, fmt.Errorf("dcgmExporter.nativeConfig requests Kubernetes pod metadata; enable dcgmExporter.enablePodUID or dcgmExporter.enablePodLabels (or the equivalent pod metadata environment setting) to grant the existing read-pods permission")
 		}
-		options.HostNetwork = nativeConfig.Features.HostNetwork
 		return nil, options, nativeConfig, webConfig, nil
 	}
 	data, err := dcgmexporter.RenderConfig(options)
