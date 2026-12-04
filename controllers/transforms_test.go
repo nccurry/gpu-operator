@@ -2127,9 +2127,11 @@ func TestTransformDCGMExporter(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
 			input := tc.ds.DeepCopy()
-			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
+			controller := exporterControllerWithCSV(t, "custom-dcgm-exporter-metrics")
+			controller.openshift = tc.openshiftVersion
+			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, controller)
 			require.NoError(t, err)
-			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, input, tc.cpSpec)
+			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, input, tc.cpSpec, controller)
 			require.EqualValues(t, expected, tc.ds.DaemonSet)
 		})
 	}
@@ -2137,7 +2139,7 @@ func TestTransformDCGMExporter(t *testing.T) {
 
 // withGeneratedDCGMExporterConfig adds the expected file and Pod annotation to the existing
 // DaemonSet test fixtures.
-func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.DaemonSet, spec *gpuv1.ClusterPolicySpec) *appsv1.DaemonSet {
+func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.DaemonSet, spec *gpuv1.ClusterPolicySpec, controller ClusterPolicyController) *appsv1.DaemonSet {
 	t.Helper()
 	expected = expected.DeepCopy()
 	container := &expected.Spec.Template.Spec.Containers[0]
@@ -2176,7 +2178,7 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	resolved, err := resolveClusterPolicyExporter("dcgm-exporter:4.10.0", spec, ClusterPolicyController{})
+	resolved, err := resolveClusterPolicyExporter("dcgm-exporter:4.10.0", spec, controller)
 	require.NoError(t, err)
 	if expected.Spec.Template.Annotations == nil {
 		expected.Spec.Template.Annotations = make(map[string]string)
@@ -2238,7 +2240,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 		},
 	}
 
-	err = TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+	err = TransformDCGMExporter(ds.DaemonSet, spec, exporterControllerWithCSV(t, "nvidia-dcgm-exporter-config"))
 	require.NoError(t, err)
 
 	main := &ds.Spec.Template.Spec.Containers[0]
@@ -2475,14 +2477,11 @@ func TestTransformDCGMExporterConfigOverlayAndWebConfig(t *testing.T) {
 			Key:                  "web-config.yaml",
 		},
 	}
-	configBytes, err := dcgmexporter.RenderConfig(dcgmexporter.ConfigOptionsFromSpec(&spec, "", false, false))
-	require.NoError(t, err)
-
 	immutable := true
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: "operator"},
 		Immutable:  &immutable,
-		Data:       map[string]string{"custom-exporter.yaml": string(configBytes)},
+		Data:       map[string]string{"custom-exporter.yaml": "observability: {logs: {format: json}}"},
 	}
 
 	secret := &corev1.Secret{
@@ -2525,6 +2524,7 @@ func TestTransformDCGMExporterConfigOverlayAndWebConfig(t *testing.T) {
 	require.Len(t, configVolume.DownwardAPI.Items, 1)
 	assert.Equal(t, dcgmexporter.ConfigFileName, configVolume.DownwardAPI.Items[0].Path)
 	assert.Contains(t, daemonSet.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "web_config_file:")
+	assert.Contains(t, daemonSet.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "format: json")
 	require.NotNil(t, podSpec.AutomountServiceAccountToken)
 	assert.True(t, *podSpec.AutomountServiceAccountToken)
 
@@ -2610,6 +2610,7 @@ func TestTransformDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing
 
 	require.NoError(t, TransformDCGMExporter(withOptIn, spec, controller))
 	assert.True(t, withOptIn.Spec.Template.Spec.HostNetwork)
+	assert.Contains(t, withOptIn.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "hostengine: localhost:5555")
 	assert.Equal(t, "127.0.0.1", withOptIn.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
 }
 
@@ -6141,4 +6142,20 @@ func csvExporterConfig(name string) *apiextensionsv1.JSON {
 // referencedExporterConfig selects an immutable config revision in render tests.
 func referencedExporterConfig(name, key string) *apiextensionsv1.JSON {
 	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"configMap":{"name":%q,"key":%q}}`, name, key)}
+}
+
+// exporterControllerWithCSV supplies a custom CSV to the transformation fixtures.
+func exporterControllerWithCSV(t *testing.T, name string) ClusterPolicyController {
+	t.Helper()
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "operator"},
+		Data:       map[string]string{"dcgm-metrics.csv": "DCGM_FI_DEV_GPU_TEMP,gauge,GPU temperature"},
+	}
+	return ClusterPolicyController{
+		client:            fake.NewClientBuilder().WithObjects(configMap).Build(),
+		ctx:               t.Context(),
+		operatorNamespace: "operator",
+		runtime:           gpuv1.Containerd,
+		logger:            ctrl.Log.WithName("test"),
+	}
 }

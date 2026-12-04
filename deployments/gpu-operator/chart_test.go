@@ -52,7 +52,7 @@ func TestExporterConfigValues(t *testing.T) {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	const csvName = "custom-metrics"
+	const csvName = "true"
 	const csvData = "DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz)."
 	tests := map[string]struct {
 		values  string
@@ -114,7 +114,7 @@ dcgmExporter:
   enablePodUID: true
   podLabelAllowlistRegex: ["^app$"]
   config:
-    name: %s
+    name: %q
     create: true
     data: |-
       %s
@@ -137,7 +137,7 @@ dcgmExporter:
   enablePodLabels: false
   enablePodUID: false
   podLabelAllowlistRegex: []
-  config: {name: custom-metrics, create: false, data: ""}
+  config: {name: "true", create: false, data: ""}
 `,
 			want: map[string]any{
 				"enablePodLabels":        false,
@@ -205,6 +205,22 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestLegacyExporterCSVRejectsInvalidName(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for _, name := range []string{"Invalid/name", "123"} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+			cmd.Stdin = strings.NewReader(fmt.Sprintf("dcgmExporter: {config: {name: %s}}", name))
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "dcgmExporter.config.name must be a valid ConfigMap name")
 		})
 	}
 }

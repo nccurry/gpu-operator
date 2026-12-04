@@ -19,11 +19,11 @@ package dcgmexporter
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -55,10 +55,13 @@ func ValidateWebConfigSelector(selector *corev1.SecretKeySelector) error {
 	if selector.Name == "" {
 		return fmt.Errorf("dcgmExporter.webConfig.name is required")
 	}
+	if len(validation.IsDNS1123Subdomain(selector.Name)) != 0 {
+		return fmt.Errorf("dcgmExporter.webConfig.name must be a valid Secret name")
+	}
 	if selector.Key == "" {
 		return fmt.Errorf("dcgmExporter.webConfig.key is required")
 	}
-	if selector.Key == "." || selector.Key == ".." || strings.ContainsAny(selector.Key, `/\\`) {
+	if len(validation.IsConfigMapKey(selector.Key)) != 0 {
 		return fmt.Errorf("dcgmExporter.webConfig.key must be a single Secret data key")
 	}
 	if selector.Optional != nil && *selector.Optional {
