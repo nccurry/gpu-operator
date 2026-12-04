@@ -18,6 +18,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -25,9 +26,14 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -47,7 +53,16 @@ const (
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
+	dcgmExporterServiceMonitorName    = "nvidia-dcgm-exporter-dra"
 )
+
+var serviceMonitorGVK = schema.GroupVersionKind{
+	Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor",
+}
+
+type dcgmExporterState struct {
+	*configurableState
+}
 
 func NewStateDCGMExporter(
 	k8sClient client.Client,
@@ -61,7 +76,7 @@ func NewStateDCGMExporter(
 		return nil, err
 	}
 	warnings := &dcgmexporter.WarningLog{}
-	return &configurableState{
+	return &dcgmExporterState{configurableState: &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
 			return cr.Spec.DCGMExporter != nil && cr.Spec.DCGMExporter.IsEnabled()
@@ -74,7 +89,49 @@ func NewStateDCGMExporter(
 		buildRenderData: func(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 			return buildDCGMExporterRenderData(ctx, s, cr, imagePath, apiVersion, openshiftVersion, warnings)
 		},
-	}, nil
+	}}, nil
+}
+
+// Sync applies the exporter before removing a ServiceMonitor that is no longer enabled.
+func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
+	syncState, err := s.configurableState.Sync(ctx, customResource, infoCatalog)
+	if err != nil {
+		return syncState, err
+	}
+
+	cr := customResource.(*nvidiav1alpha1.GPUCluster)
+	if !s.isEnabled(cr) || cr.Spec.DCGMExporter.ServiceMonitor.IsEnabled() {
+		return syncState, nil
+	}
+	if err := s.deleteOwnedServiceMonitor(ctx, cr); err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to remove disabled dcgm-exporter ServiceMonitor: %w", err)
+	}
+	return syncState, nil
+}
+
+// deleteOwnedServiceMonitor preserves monitors supplied by another owner.
+func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
+	monitor := &unstructured.Unstructured{}
+	monitor.SetGroupVersionKind(serviceMonitorGVK)
+	monitor.SetNamespace(s.namespace)
+	monitor.SetName(dcgmExporterServiceMonitorName)
+	err := s.getObj(ctx, monitor)
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(monitor, owner) || monitor.GetDeletionTimestamp() != nil {
+		return nil
+	}
+
+	// Ownership can change between the lookup and delete.
+	err = s.client.Delete(ctx, monitor, client.Preconditions{ResourceVersion: ptr.To(monitor.GetResourceVersion())})
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	return client.IgnoreNotFound(err)
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string, warnings *dcgmexporter.WarningLog) (any, error) {
@@ -93,12 +150,11 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	serviceMonitorEnabled := spec.ServiceMonitor != nil &&
-		spec.ServiceMonitor.Enabled != nil && *spec.ServiceMonitor.Enabled
-	if serviceMonitorEnabled && !serviceMonitorCRDServed(s.client) {
+	renderServiceMonitor := spec.ServiceMonitor.IsEnabled()
+	if renderServiceMonitor && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
-		serviceMonitorEnabled = false
+		renderServiceMonitor = false
 	}
 
 	resolved, err := dcgmexporter.ResolveExporterConfig(ctx, s.client, s.namespace, imagePath, spec, remoteHostEngine, true)
@@ -115,7 +171,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
-	warnings.Log(log.FromContext(ctx), cr, spec, resolved)
+	warnings.Log(log.FromContext(ctx), cr, resolved.Warnings)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -151,7 +207,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		MetricsConfigName:            resolved.Options.MetricsConfigName,
 		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
 		ContainerDefaults:            &resolved.ContainerDefaults,
-		ServiceMonitorEnabled:        serviceMonitorEnabled,
+		ServiceMonitorEnabled:        renderServiceMonitor,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
@@ -164,7 +220,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 }
 
 // dcgmExporterUpdateStrategy turns the GPUCluster rollout settings into the update strategy for
-// the exporter DaemonSet.
+// the exporter DaemonSet. Validate here before changing the existing DaemonSet.
 func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.DaemonSetUpdateStrategy, error) {
 	if daemonsets.UpdateStrategy == "OnDelete" {
 		return appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType}, nil
@@ -179,7 +235,7 @@ func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.Dae
 	number, percent := strings.CutSuffix(maxUnavailable, "%")
 	count, err := strconv.ParseInt(number, 10, 32)
 	if err != nil || count <= 0 || (percent && count > 100) {
-		return appsv1.DaemonSetUpdateStrategy{}, fmt.Errorf("maxUnavailable must be a positive count or a percentage from 1%% to 100%%, got %q", maxUnavailable)
+		return appsv1.DaemonSetUpdateStrategy{}, errors.New("maxUnavailable must be a positive count or a percentage from 1% to 100%")
 	}
 
 	value := intstr.FromInt32(int32(count))
@@ -191,10 +247,9 @@ func dcgmExporterUpdateStrategy(daemonsets *nvidiav1.DaemonsetsSpec) (appsv1.Dae
 	return strategy, nil
 }
 
-// serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
-// ServiceMonitor kind (i.e. the Prometheus Operator CRDs are installed).
+// serviceMonitorCRDServed checks whether the cluster exposes the Prometheus Operator API.
 func serviceMonitorCRDServed(k8sClient client.Client) bool {
 	_, err := k8sClient.RESTMapper().RESTMapping(
-		schema.GroupKind{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}, "v1")
+		serviceMonitorGVK.GroupKind(), serviceMonitorGVK.Version)
 	return err == nil
 }

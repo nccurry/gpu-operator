@@ -18,7 +18,6 @@ package dcgmexporter
 
 import (
 	"net"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,7 +37,6 @@ const (
 )
 
 var (
-	kubeletVariable       = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
 	remoteHostEngineFlags = []string{"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"}
 	collectorsFlags       = []string{"--collectors", "-collectors", "--f", "-f"}
 	configMapDataFlags    = []string{"--configmap-data", "-configmap-data", "--m", "-m"}
@@ -83,16 +81,16 @@ func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec, metricsPor
 		{hpcMappingEnvName, hpcMappingFlags, false, hpcMount, func(value string) bool {
 			return hpcMount == "" || value == "" || value == hpcMount
 		}},
-		{remoteHostEngineEnvName, remoteHostEngineFlags, false, r.Options.HostEngine, func(value string) bool {
-			return strings.TrimSpace(value) != ""
-		}},
+		{enableDRAEnvName, enableDRAFlags, true, "workload default", nil},
+		{kubernetesEnvName, kubernetesFlags, true, "workload default", nil},
+		{containerLabelsEnvName, containerLabelsFlags, true, "false", nil},
 	}
 
-	r.filterOptions(spec, options)
-	r.Env = slices.DeleteFunc(r.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == ConfigFileEnvName })
-	if _, _, explicit := effectiveStringOption(r.Args, nil, "", collectorsFlags...); explicit {
+	r.filterOptions(spec, append(options, r.sharedOptions()...))
+	if _, explicit := effectiveStringOption(r.effectiveArgs, nil, "", collectorsFlags...); explicit {
 		// The exporter otherwise treats the ConfigMap variable as a second metric source.
 		r.Env = slices.DeleteFunc(r.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == configMapDataEnvName })
+		r.effectiveEnv = slices.DeleteFunc(r.effectiveEnv, func(variable gpuv1.EnvVar) bool { return variable.Name == configMapDataEnvName })
 	}
 }
 
@@ -106,69 +104,186 @@ func listenerOption(port int32) protectedOption {
 	}
 }
 
-// filterOptions removes incompatible inputs without changing the other exporter options.
-func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []protectedOption) {
-	for _, variable := range spec.Env {
-		index := slices.IndexFunc(options, func(option protectedOption) bool { return option.envName == variable.Name })
-		if index >= 0 && !options[index].accepts(variable.Value) {
-			r.Warnings = append(r.Warnings, ConfigWarning{Field: variable.Name, ManagedValue: options[index].managedValue})
-			continue
-		}
-		r.Env = append(r.Env, variable)
-	}
-
-	for i := 0; i < len(spec.Args); i++ {
-		start := i
-		arg := spec.Args[i]
-		if arg == "--" {
-			r.Args = append(r.Args, spec.Args[i:]...)
-			break
-		}
-
-		flag, value, hasValue := strings.Cut(arg, "=")
-		index := slices.IndexFunc(options, func(option protectedOption) bool { return slices.Contains(option.flags, flag) })
-		if index >= 0 {
-			option := options[index]
-			if !hasValue {
-				switch {
-				case option.boolean:
-					value = "true"
-				case i+1 < len(spec.Args):
-					i++
-					value = spec.Args[i]
-				}
-			}
-			checkedValue := value
-			if option.envName == metricsListenEnvName {
-				checkedValue = expandLiteralEnv(value, r.Env)
-			}
-			if !option.accepts(checkedValue) {
-				r.Warnings = append(r.Warnings, ConfigWarning{Field: flag, ManagedValue: option.managedValue})
-				continue
-			}
-		}
-		r.Args = append(r.Args, spec.Args[start:i+1]...)
+// sharedOptions includes values used for workload decisions on either exporter release path.
+func (r *ResolvedConfig) sharedOptions() []protectedOption {
+	return []protectedOption{
+		{podUIDEnvName, podUIDFlags, true, "workload default", nil},
+		{podLabelsEnvName, podLabelsFlags, true, "workload default", nil},
+		{remoteHostEngineEnvName, remoteHostEngineFlags, false, r.Options.HostEngine, func(value string) bool {
+			return strings.TrimSpace(value) != ""
+		}},
 	}
 }
 
-// expandLiteralEnv checks Kubelet substitutions for the metrics listener against known literals.
-func expandLiteralEnv(value string, env []gpuv1.EnvVar) string {
-	if strings.Contains(value, "$$") {
-		return value
-	}
+// filterOptions evaluates known settings with the same literal expansions used at runtime.
+func (r *ResolvedConfig) filterOptions(spec *gpuv1.DCGMExporterSpec, options []protectedOption) {
+	env := make(map[string]expandedValue, len(spec.Env))
+	for _, variable := range spec.Env {
+		expanded := expandOption(variable.Value, env)
+		index := slices.IndexFunc(options, func(option protectedOption) bool { return option.envName == variable.Name })
+		if index >= 0 {
+			option := options[index]
+			if !r.keepOption(option, variable.Name, expanded) {
+				continue
+			}
 
-	return kubeletVariable.ReplaceAllStringFunc(value, func(reference string) string {
-		name := reference[2 : len(reference)-1]
-		for _, variable := range slices.Backward(env) {
-			if variable.Name == name {
-				if !strings.Contains(variable.Value, "$") {
-					return variable.Value
-				}
-				break
+			r.effectiveEnv = append(r.effectiveEnv, gpuv1.EnvVar{Name: variable.Name, Value: expanded.value})
+			if expanded.known && expanded.value != variable.Value {
+				variable.Value = literalOption(expanded.value)
 			}
 		}
-		return reference
-	})
+
+		r.Env = append(r.Env, variable)
+		env[variable.Name] = expanded
+	}
+
+	for i := 0; i < len(spec.Args); i++ {
+		raw := spec.Args[i]
+		token := expandOption(raw, env)
+		if token.known && (token.value == "--" || token.value == "-" || !strings.HasPrefix(token.value, "-")) {
+			r.Args = append(r.Args, literalOption(token.value))
+			r.Args = append(r.Args, spec.Args[i+1:]...)
+			break
+		}
+
+		rawFlag, rawValue, rawHasValue := strings.Cut(raw, "=")
+		flag, value, hasValue := strings.Cut(token.value, "=")
+		flagKnown := expandOption(rawFlag, env).known
+		if !token.known && !flagKnown {
+			r.Warnings = append(r.Warnings, ConfigWarning{Field: "dcgmExporter.args", ManagedValue: "literal option name"})
+			continue
+		}
+
+		index := slices.IndexFunc(options, func(option protectedOption) bool { return slices.Contains(option.flags, flag) })
+		if index < 0 {
+			if rawFlag != flag {
+				if token.known {
+					raw = literalOption(token.value)
+				} else if rawHasValue {
+					raw = literalOption(flag) + "=" + rawValue
+				}
+			}
+			r.Args = append(r.Args, raw)
+			// Keep the next token as data when a released flag consumes a value.
+			if !hasValue && i+1 < len(spec.Args) && unprotectedOptionTakesValue(flag) {
+				i++
+				r.Args = append(r.Args, spec.Args[i])
+			}
+			continue
+		}
+
+		option := options[index]
+		input := expandedValue{value: value, known: token.known}
+		separate := !hasValue && !option.boolean && i+1 < len(spec.Args)
+		switch {
+		case separate:
+			i++
+			input = expandOption(spec.Args[i], env)
+		case !hasValue && option.boolean:
+			input.value = "true"
+		}
+		if !r.keepOption(option, flag, input) {
+			continue
+		}
+
+		r.effectiveArgs = append(r.effectiveArgs, flag+"="+input.value)
+		if token.known && token.value != raw || separate && input.known && input.value != spec.Args[i] {
+			r.Args = append(r.Args, literalOption(flag+"="+input.value))
+		} else {
+			if !token.known && rawFlag != flag && rawHasValue {
+				raw = literalOption(flag) + "=" + rawValue
+			}
+			r.Args = append(r.Args, raw)
+			if separate {
+				r.Args = append(r.Args, spec.Args[i])
+			}
+		}
+	}
+}
+
+// keepOption keeps unchecked expansions away from settings used to wire the workload.
+func (r *ResolvedConfig) keepOption(option protectedOption, field string, value expandedValue) bool {
+	valid := value.known
+	if valid && option.accepts != nil {
+		valid = option.accepts(value.value)
+	} else if valid && option.boolean {
+		_, err := strconv.ParseBool(value.value)
+		valid = err == nil
+	}
+	if valid || !value.known && option.envName == remoteHostEngineEnvName && r.Options.HostNetwork {
+		return true
+	}
+
+	r.Warnings = append(r.Warnings, ConfigWarning{Field: field, ManagedValue: option.managedValue})
+	return false
+}
+
+// unprotectedOptionTakesValue keeps dynamic values of released flags out of the option-name scan.
+func unprotectedOptionTakesValue(flag string) bool {
+	switch strings.TrimLeft(flag, "-") {
+	case "c", "collect-interval", "clock-events-count-window-size", "container-runtime-socket",
+		"cpu-devices", "p", "dcgm-log-level", "devices", "d", "dump-directory", "dump-retention",
+		"gpu-bind-unbind-poll-interval", "kubernetes-gpu-id-type", "kubernetes-pod-label-allowlist-regex",
+		"log-format", "max-concurrent-scrapes", "nvidia-resource-names", "switch-devices", "s",
+		"watch-max-keep-age", "watch-max-keep-samples", "web-read-timeout", "web-write-timeout",
+		"xid-count-window-size", "x", "hpc-job-mapping-max-file-bytes", "hpc-job-mapping-max-job-id-bytes",
+		"hpc-job-mapping-max-jobs-per-file", "dcgm-cleanup-timeout", "dcgm-hostengine-unreachable-timeout",
+		"config-file", "f", "collectors", "web-config-file", "pod-resources-kubelet-socket", "hpc-job-mapping-dir":
+		return strings.HasPrefix(flag, "-")
+	default:
+		return false
+	}
+}
+
+type expandedValue struct {
+	value string
+	known bool
+}
+
+// expandOption evaluates Kubernetes' $(NAME) and $$ syntax for explicitly declared literals.
+func expandOption(input string, env map[string]expandedValue) expandedValue {
+	if !strings.Contains(input, "$") {
+		return expandedValue{value: input, known: true}
+	}
+
+	var result strings.Builder
+	known := true
+	for len(input) > 0 {
+		before, rest, hasDollar := strings.Cut(input, "$")
+		result.WriteString(before)
+		if !hasDollar {
+			break
+		}
+
+		if strings.HasPrefix(rest, "$") {
+			result.WriteByte('$')
+			input = rest[1:]
+			continue
+		}
+		if strings.HasPrefix(rest, "(") {
+			if name, tail, closed := strings.Cut(rest[1:], ")"); closed {
+				value, exists := env[name]
+				if exists && value.known {
+					result.WriteString(value.value)
+				} else {
+					known = false
+					result.WriteString("$(" + name + ")")
+				}
+				input = tail
+				continue
+			}
+		}
+
+		result.WriteByte('$')
+		input = rest
+	}
+
+	return expandedValue{value: result.String(), known: known}
+}
+
+// literalOption escapes a checked value so the kubelet does not expand it a second time.
+func literalOption(value string) string {
+	return strings.ReplaceAll(value, "$", "$$")
 }
 
 // exactOption compares an env or flag value with a managed setting.
@@ -183,11 +298,11 @@ func usesConfigMapData(value string) bool {
 
 // effectiveStringOption reads an exporter setting from the environment and then applies matching
 // flags.
-func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, flags ...string) (string, string, bool) {
-	value, source, explicit := "", "", false
+func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, flags ...string) (string, bool) {
+	value, explicit := "", false
 	for _, variable := range env {
 		if variable.Name == envName {
-			value, source, explicit = variable.Value, variable.Name, true
+			value, explicit = variable.Value, true
 		}
 	}
 
@@ -198,7 +313,7 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 		}
 		for _, flag := range flags {
 			if arg == flag {
-				value, source, explicit = "", arg, true
+				value, explicit = "", true
 				if i+1 < len(args) && args[i+1] != "--" {
 					i++
 					value = args[i]
@@ -207,13 +322,13 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 			}
 			if strings.HasPrefix(arg, flag+"=") {
 				_, value, _ = strings.Cut(arg, "=")
-				source, explicit = arg, true
+				explicit = true
 				break
 			}
 		}
 	}
 
-	return value, source, explicit
+	return value, explicit
 }
 
 // effectiveBoolOption reads the pod metadata setting the exporter will use after applying flags

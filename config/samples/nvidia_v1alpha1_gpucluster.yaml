@@ -75,6 +75,7 @@ spec:
       metricRelabelings: []
       # When enabled, TLS settings use Prometheus Operator's SafeTLSConfig fields.
       # tlsConfig:
+      #   serverName: nvidia-dcgm-exporter-dra.gpu-operator.svc
       #   ca:
       #     secret:
       #       name: dcgm-exporter-prometheus-ca
@@ -104,6 +105,8 @@ spec:
     - key: nvidia.com/gpu
       operator: Exists
       effect: NoSchedule
+    # Exporter rollout settings. Use OnDelete to replace exporter Pods manually.
     updateStrategy: "RollingUpdate"
     rollingUpdate:
+      # With RollingUpdate, use a quoted positive count or a percentage from 1% to 100%.
       maxUnavailable: "1"

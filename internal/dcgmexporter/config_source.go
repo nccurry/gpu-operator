@@ -23,36 +23,40 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
-	"go.yaml.in/yaml/v3"
+	yamlv3 "go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-const configField = "dcgmExporter.config"
+const (
+	configField      = "dcgmExporter.config"
+	metricsConfigKey = "dcgm-metrics.csv"
+	configMapDataKey = "metrics"
+)
 
 // splitConfig separates Operator selectors from exporter options.
-func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, string, error) {
+func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, *string, error) {
 	if spec.Config == nil {
-		return nil, nil, "", nil
+		return nil, nil, nil, nil
 	}
 
-	var overlay map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(spec.Config.Raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&overlay); err != nil || overlay == nil {
-		return nil, nil, "", fmt.Errorf("%s must be a YAML mapping", configField)
+	overlay, err := decodeConfigObject(spec.Config.Raw)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("%s must be a YAML mapping", configField)
 	}
 
 	csvName, exists := overlay["name"]
 	name, ok := csvName.(string)
-	if exists && !ok {
-		return nil, nil, "", fmt.Errorf("%s.name must be a ConfigMap name", configField)
+	if exists && (!ok || name != "" && len(validation.IsDNS1123Subdomain(name)) != 0) {
+		return nil, nil, nil, fmt.Errorf("%s.name must be a valid ConfigMap name", configField)
 	}
 
 	selector, hasSelector := overlay["configMap"]
@@ -63,14 +67,17 @@ func splitConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, any, string, err
 
 	if hasSelector {
 		if len(overlay) != 0 {
-			return nil, nil, "", fmt.Errorf("%s must use either direct exporter options or configMap", configField)
+			return nil, nil, nil, fmt.Errorf("%s must use either direct exporter options or configMap", configField)
 		}
 		if selector == nil {
-			return nil, nil, "", fmt.Errorf("%s.configMap must contain a name and key", configField)
+			return nil, nil, nil, fmt.Errorf("%s.configMap must contain a name and key", configField)
 		}
 	}
 
-	return overlay, selector, name, nil
+	if exists {
+		return overlay, selector, &name, nil
+	}
+	return overlay, selector, nil, nil
 }
 
 // readConfigOverlay reads a pinned revision from the Operator namespace.
@@ -110,13 +117,22 @@ func readConfigOverlay(ctx context.Context, reader client.Reader, namespace stri
 		return nil, fmt.Errorf("%s key %q was not found in ConfigMap %q", configField, key, name)
 	}
 
-	var overlay map[string]any
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(&overlay); err != nil || overlay == nil {
+	var mapping map[string]any
+	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&mapping); err != nil || mapping == nil {
 		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a single YAML mapping", configField, name, key)
+	}
+	// Use the same YAML scalar conversion as a Kubernetes client submitting the CR.
+	raw, err := yaml.YAMLToJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
+	}
+	overlay, err := decodeConfigObject(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
 	}
 	for _, field := range []string{"configMap", "name", "create", "data"} {
 		if _, exists := overlay[field]; exists {
@@ -125,4 +141,54 @@ func readConfigOverlay(ctx context.Context, reader client.Reader, namespace stri
 	}
 
 	return overlay, nil
+}
+
+// decodeConfigObject preserves numbers from either normalized source.
+func decodeConfigObject(raw []byte) (map[string]any, error) {
+	var config map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&config); err != nil {
+		return nil, err
+	}
+	if config == nil {
+		return nil, fmt.Errorf("%s must be a YAML mapping", configField)
+	}
+	return config, nil
+}
+
+// validateMetricsConfigMap checks the selected key before the exporter workload changes.
+func validateMetricsConfigMap(ctx context.Context, reader client.Reader, namespace, name, key string, allowBinary bool) error {
+	field := configField + ".name"
+	if !allowBinary {
+		field = configMapDataEnvName + " or --configmap-data"
+	}
+
+	configMap := &corev1.ConfigMap{}
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, configMap); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("%s selects a metrics ConfigMap that was not found in the Operator namespace", field)
+		}
+		return fmt.Errorf("read the metrics ConfigMap selected by %s: %w", field, err)
+	}
+	_, hasData := configMap.Data[key]
+	_, hasBinary := configMap.BinaryData[key]
+	if !hasData && (!allowBinary || !hasBinary) {
+		return fmt.Errorf("%s selects a ConfigMap missing the %q key", field, key)
+	}
+	return nil
+}
+
+// validateConfigMapData checks the legacy API selector in the namespace the Operator owns.
+func validateConfigMapData(ctx context.Context, reader client.Reader, namespace, selector string) error {
+	selectedNamespace, name, ok := strings.Cut(selector, ":")
+	selectedNamespace, name = strings.TrimSpace(selectedNamespace), strings.TrimSpace(name)
+	if !ok || len(validation.IsDNS1123Label(selectedNamespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
+		return fmt.Errorf("%s and --configmap-data require a valid namespace:name ConfigMap selector", configMapDataEnvName)
+	}
+	if selectedNamespace != namespace {
+		// A user may have granted access outside the Operator namespace.
+		return nil
+	}
+	return validateMetricsConfigMap(ctx, reader, namespace, name, configMapDataKey, false)
 }

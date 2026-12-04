@@ -41,6 +41,9 @@ func TestValidateWebConfigSelector(t *testing.T) {
 	selector.Optional = nil
 	selector.Key = ".."
 	require.ErrorContains(t, ValidateWebConfigSelector(selector), "single Secret data key")
+	selector.Key = "valid.yaml"
+	selector.Name = "invalid/name"
+	require.ErrorContains(t, ValidateWebConfigSelector(selector), "valid Secret name")
 }
 
 // TestResolveWebConfig checks that the referenced web policy exists and contains data.

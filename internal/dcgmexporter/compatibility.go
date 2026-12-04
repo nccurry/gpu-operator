@@ -123,20 +123,23 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
 func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) ResolvedConfig {
-	options.PodUID = PodUIDEnabled(spec)
-	options.PodLabels = PodLabelsEnabled(spec)
+	resolved := ResolvedConfig{Options: options}
+	legacyOptions := append(resolved.sharedOptions(), listenerOption(legacyMetricsPort),
+		protectedOption{configMapDataEnvName, configMapDataFlags, false, "none", nil})
+	resolved.filterOptions(spec, legacyOptions)
+
+	resolved.Options.PodUID = effectiveBoolOption(options.PodUID, resolved.effectiveArgs, resolved.effectiveEnv, podUIDEnvName, podUIDFlags...)
+	resolved.Options.PodLabels = effectiveBoolOption(options.PodLabels, resolved.effectiveArgs, resolved.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
 
 	hostEngine := options.HostEngine
-	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, remoteHostEngineFlags...); explicit {
+	if value, explicit := effectiveStringOption(resolved.effectiveArgs, resolved.effectiveEnv, remoteHostEngineEnvName, remoteHostEngineFlags...); explicit {
 		hostEngine = value
 	}
 	if isLoopbackHostEngine(hostEngine) {
-		options.HostNetwork = true
+		resolved.Options.HostNetwork = true
 	}
 
-	resolved := ResolvedConfig{Options: options}
-	resolved.filterOptions(spec, []protectedOption{listenerOption(legacyMetricsPort)})
-	resolved.Env = legacyEnv(options, resolved.Env)
+	resolved.Env = legacyEnv(resolved.Options, resolved.Env)
 	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
 	return resolved
 }

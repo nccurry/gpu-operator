@@ -40,6 +40,9 @@ type ResolvedConfig struct {
 	ReadPods          bool
 	ConfigMapData     bool
 	Warnings          []ConfigWarning
+
+	effectiveArgs []string
+	effectiveEnv  []gpuv1.EnvVar
 }
 
 // ResolveExporterConfig selects matching probes and resolves one config for the chosen image.
@@ -50,20 +53,28 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	}
 
 	options := ConfigOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
-	options.MetricsConfigName = csvName
-	if csvName != "" {
+	if csvName != nil {
+		options.MetricsConfigName = *csvName
+	}
+	if options.MetricsConfigName != "" {
 		options.MetricsFilePath = CustomMetricsFilePath
 	}
-	readPods := dra || PodMetadataEnabled(spec) || spec.RBAC != nil && spec.RBAC.ReadPods
+	readPods := dra || spec.RBAC != nil && spec.RBAC.ReadPods
 
 	if !usesDedicatedHealth(image) {
 		if len(overlay) != 0 || selector != nil || spec.WebConfig != nil {
 			return ResolvedConfig{}, fmt.Errorf("dcgmExporter.config v2 options and dcgmExporter.webConfig require an exporter image tagged 4.10.0 or later")
 		}
 		resolved := resolveLegacyConfig(options, spec)
-		resolved.ReadPods = readPods
-		resolved.ConfigMapData = effectiveConfigMapData(resolved.Args, resolved.Env)
+		resolved.ReadPods = readPods || resolved.Options.PodUID || resolved.Options.PodLabels
+		resolved.ConfigMapData = usesConfigMapData(resolved.configMapDataSelector())
 		return resolved, nil
+	}
+
+	if options.MetricsConfigName != "" {
+		if err := validateMetricsConfigMap(ctx, reader, namespace, options.MetricsConfigName, metricsConfigKey, true); err != nil {
+			return ResolvedConfig{}, err
+		}
 	}
 
 	webConfig, err := ResolveWebConfig(ctx, reader, namespace, spec.WebConfig)
@@ -83,10 +94,17 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	}
 	resolved := ResolvedConfig{Options: options, WebConfig: webConfig, ReadPods: readPods}
 	resolved.protectOptions(spec, metricsPort)
-	resolved.ConfigMapData = effectiveConfigMapData(resolved.Args, resolved.Env)
+	resolved.ReadPods = resolved.ReadPods || resolved.enrichesPods()
+	configMapData := resolved.configMapDataSelector()
+	if usesConfigMapData(configMapData) {
+		if err := validateConfigMapData(ctx, reader, namespace, configMapData); err != nil {
+			return ResolvedConfig{}, err
+		}
+		resolved.ConfigMapData = true
+	}
 
 	remote := hostEngine
-	if value, _, explicit := effectiveStringOption(resolved.Args, resolved.Env, remoteHostEngineEnvName, remoteHostEngineFlags...); explicit {
+	if value, explicit := effectiveStringOption(resolved.effectiveArgs, resolved.effectiveEnv, remoteHostEngineEnvName, remoteHostEngineFlags...); explicit {
 		remote = value
 	}
 	resolved.Options.HostNetwork = options.HostNetwork || isLoopbackHostEngine(remote)
@@ -98,11 +116,11 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
-	enrichment, err := resolved.applyOverlay(config, overlay, metricsPort)
+	metric, err := resolved.applyOverlay(config, overlay, metricsPort)
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
-	if err := resolved.protectSources(config, enrichment); err != nil {
+	if err := resolved.protectSources(config, metric); err != nil {
 		return ResolvedConfig{}, err
 	}
 	resolved.ConfigYAML, err = marshalConfig(config)
@@ -114,24 +132,32 @@ func ResolveExporterConfig(ctx context.Context, reader client.Reader, namespace,
 	resolved.ConfigVolumeMount = &corev1.VolumeMount{
 		Name: ConfigVolumeName, MountPath: ConfigFileDirectory, ReadOnly: true,
 	}
-	resolved.Env = append(resolved.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+	if !slices.ContainsFunc(resolved.Env, func(variable gpuv1.EnvVar) bool { return variable.Name == ConfigFileEnvName }) {
+		resolved.Env = append(resolved.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+	}
+	resolved.Warnings = append(resolved.Warnings, deprecatedSettings(spec, csvName != nil)...)
 	return resolved, nil
 }
 
-// effectiveConfigMapData reports when the collector needs the namespaced Kubernetes API grant.
-func effectiveConfigMapData(args []string, env []gpuv1.EnvVar) bool {
-	value, _, _ := effectiveStringOption(args, env, configMapDataEnvName, configMapDataFlags...)
-	return usesConfigMapData(value)
+// configMapDataSelector returns the API-backed collector selected by the exporter options.
+func (r *ResolvedConfig) configMapDataSelector() string {
+	value, _ := effectiveStringOption(r.effectiveArgs, r.effectiveEnv, configMapDataEnvName, configMapDataFlags...)
+	return value
+}
+
+// enrichesPods retains the Pod-read grant for existing metadata settings.
+func (r *ResolvedConfig) enrichesPods() bool {
+	return effectiveBoolOption(r.Options.PodUID, r.effectiveArgs, r.effectiveEnv, podUIDEnvName, podUIDFlags...) ||
+		effectiveBoolOption(r.Options.PodLabels, r.effectiveArgs, r.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
 }
 
 // ApplyContainerDefaults sets the exporter ports and probes while keeping unrelated ports.
 func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	defaults := r.ContainerDefaults
 	ports := container.Ports
-	if r.ConfigVolume == nil {
-		ports = slices.DeleteFunc(ports, func(port corev1.ContainerPort) bool {
-			return port.Name == HealthPortName
-		})
+	isHealthPort := func(port corev1.ContainerPort) bool { return port.Name == HealthPortName }
+	if !slices.ContainsFunc(defaults.Ports, isHealthPort) {
+		ports = slices.DeleteFunc(ports, isHealthPort)
 	}
 
 	container.Ports = mergeContainerPorts(ports, defaults.Ports)

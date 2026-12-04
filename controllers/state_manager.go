@@ -989,7 +989,7 @@ func (n *ClusterPolicyController) step() (gpuv1.State, error) {
 		if n.exporterWarnings == nil {
 			n.exporterWarnings = &dcgmexporter.WarningLog{}
 		}
-		n.exporterWarnings.Log(n.logger, n.singleton, &n.singleton.Spec.DCGMExporter, resolved)
+		n.exporterWarnings.Log(n.logger, n.singleton, resolved.Warnings)
 	}
 
 	for _, fs := range n.controls[n.idx] {
