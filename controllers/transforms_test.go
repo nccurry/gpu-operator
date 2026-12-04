@@ -2118,9 +2118,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
+			input := tc.ds.DaemonSet.DeepCopy()
 			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
 			require.NoError(t, err)
-			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, tc.ds.DaemonSet, tc.cpSpec)
+			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, input, tc.cpSpec)
 			require.EqualValues(t, expected, tc.ds.DaemonSet)
 		})
 	}
@@ -2191,7 +2192,9 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 func TestTransformDCGMExporter410Config(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
-	healthPort, err := dcgmexporter.DefaultHealthPort()
+	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	require.NoError(t, err)
+	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
 	require.NoError(t, err)
 	container := corev1.Container{
 		Name: "dcgm-exporter",

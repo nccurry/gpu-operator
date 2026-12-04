@@ -39,10 +39,17 @@ func TestDefaultDeploymentDefaults(t *testing.T) {
 	assert.Positive(t, healthPort)
 	assert.NotEqual(t, metricsPort, healthPort)
 
-	for _, probe := range []*corev1.Probe{defaults.StartupProbe, defaults.LivenessProbe, defaults.ReadinessProbe} {
+	for _, check := range []struct {
+		probe *corev1.Probe
+		path  string
+	}{
+		{defaults.StartupProbe, "/healthz"}, {defaults.LivenessProbe, "/healthz"}, {defaults.ReadinessProbe, "/readyz"},
+	} {
+		probe := check.probe
 		require.NotNil(t, probe)
 		require.NotNil(t, probe.HTTPGet)
 		assert.Equal(t, intstr.FromString(HealthPortName), probe.HTTPGet.Port)
+		assert.Equal(t, check.path, probe.HTTPGet.Path)
 	}
 }
 

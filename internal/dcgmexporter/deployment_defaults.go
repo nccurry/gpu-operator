@@ -36,7 +36,7 @@ const (
 //go:embed deployment_defaults.json
 var deploymentDefaultsJSON []byte
 
-// DeploymentDefaults contains the chart-owned container ports and HTTP probes
+// DeploymentDefaults contains the container ports and HTTP probes generated from the pinned exporter chart
 // that both Operator deployment paths share.
 type DeploymentDefaults struct {
 	ChartVersion   string                 `json:"chartVersion"`
@@ -92,15 +92,6 @@ func DefaultMetricsPort() (int32, error) {
 		return 0, err
 	}
 	return defaults.Port(MetricsPortName)
-}
-
-// DefaultHealthPort returns the health port from the pinned chart.
-func DefaultHealthPort() (int32, error) {
-	defaults, err := DefaultDeploymentDefaults()
-	if err != nil {
-		return 0, err
-	}
-	return defaults.Port(HealthPortName)
 }
 
 // ApplyDeploymentDefaults overlays chart ports and probes on one exporter
