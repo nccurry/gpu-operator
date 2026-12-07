@@ -31,14 +31,14 @@ const (
 	MetricsPortName = "metrics"
 )
 
-// deploymentDefaultsJSON is generated from the pinned DCGM Exporter Helm chart.
+// portsAndProbesJSON is generated from the pinned DCGM Exporter Helm chart.
 //
-//go:embed deployment_defaults.json
-var deploymentDefaultsJSON []byte
+//go:embed ports_and_probes.json
+var portsAndProbesJSON []byte
 
-// DeploymentDefaults contains the container ports and HTTP probes generated from the pinned exporter chart
+// PortsAndProbes contains the container ports and HTTP probes generated from the pinned exporter chart
 // that both Operator deployment paths share.
-type DeploymentDefaults struct {
+type PortsAndProbes struct {
 	Ports          []corev1.ContainerPort `json:"ports"`
 	StartupProbe   *corev1.Probe          `json:"startupProbe"`
 	LivenessProbe  *corev1.Probe          `json:"livenessProbe"`
@@ -47,17 +47,17 @@ type DeploymentDefaults struct {
 
 var (
 	defaultsOnce sync.Once
-	defaults     DeploymentDefaults
+	defaults     PortsAndProbes
 	defaultsErr  error
 )
 
-// DefaultDeploymentDefaults returns the pinned chart defaults as a copy.
-func DefaultDeploymentDefaults() (DeploymentDefaults, error) {
+// ChartPortsAndProbes returns the pinned chart defaults as a copy.
+func ChartPortsAndProbes() (PortsAndProbes, error) {
 	defaultsOnce.Do(func() {
-		defaultsErr = json.Unmarshal(deploymentDefaultsJSON, &defaults)
+		defaultsErr = json.Unmarshal(portsAndProbesJSON, &defaults)
 	})
 	if defaultsErr != nil {
-		return DeploymentDefaults{}, fmt.Errorf("read dcgm-exporter deployment defaults: %w", defaultsErr)
+		return PortsAndProbes{}, fmt.Errorf("read dcgm-exporter deployment defaults: %w", defaultsErr)
 	}
 
 	copy := defaults
@@ -69,7 +69,7 @@ func DefaultDeploymentDefaults() (DeploymentDefaults, error) {
 }
 
 // Port returns the number of a named chart container port.
-func (defaults DeploymentDefaults) Port(name string) (int32, error) {
+func (defaults PortsAndProbes) Port(name string) (int32, error) {
 	var port int32
 	count := 0
 	for _, candidate := range defaults.Ports {
@@ -86,21 +86,21 @@ func (defaults DeploymentDefaults) Port(name string) (int32, error) {
 
 // DefaultMetricsPort returns the metrics port from the pinned chart.
 func DefaultMetricsPort() (int32, error) {
-	defaults, err := DefaultDeploymentDefaults()
+	defaults, err := ChartPortsAndProbes()
 	if err != nil {
 		return 0, err
 	}
 	return defaults.Port(MetricsPortName)
 }
 
-// ApplyDeploymentDefaults overlays chart ports and probes on one exporter
+// ApplyChartPortsAndProbes overlays chart ports and probes on one exporter
 // container while preserving additional container ports.
-func ApplyDeploymentDefaults(container *corev1.Container, hostNetwork bool) error {
+func ApplyChartPortsAndProbes(container *corev1.Container, hostNetwork bool) error {
 	if container == nil {
 		return fmt.Errorf("apply dcgm-exporter deployment defaults: container is nil")
 	}
 
-	defaults, err := DefaultDeploymentDefaults()
+	defaults, err := ChartPortsAndProbes()
 	if err != nil {
 		return err
 	}

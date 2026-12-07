@@ -2203,7 +2203,7 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 func TestTransformDCGMExporter410Config(t *testing.T) {
 	metricsPort, err := dcgmexporter.DefaultMetricsPort()
 	require.NoError(t, err)
-	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	defaults, err := dcgmexporter.ChartPortsAndProbes()
 	require.NoError(t, err)
 	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
 	require.NoError(t, err)

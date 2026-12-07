@@ -1986,7 +1986,7 @@ func TestDCGMExporter(t *testing.T) {
 			startupProbe := ds.Spec.Template.Spec.Containers[0].StartupProbe
 			require.NotNil(t, startupProbe, "dcgm-exporter must have a startup probe")
 			require.NotNil(t, startupProbe.HTTPGet)
-			defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+			defaults, err := dcgmexporter.ChartPortsAndProbes()
 			require.NoError(t, err)
 			metricsPort, err := defaults.Port(dcgmexporter.MetricsPortName)
 			require.NoError(t, err)

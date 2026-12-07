@@ -171,7 +171,7 @@ make check-third-party-notices  # verify that `THIRD_PARTY_NOTICES.md` is up-to-
 
 Run `make update-dcgm-exporter-deployment-defaults` with Helm, Python 3, and
 PyYAML installed. The generator verifies the pinned exporter chart archive and
-updates the port and probe defaults in `internal/dcgmexporter/deployment_defaults.json`.
+updates the port and probe defaults in `internal/dcgmexporter/ports_and_probes.json`.
 CI repeats the command and checks the committed file. For local chart testing,
 set `DCGM_EXPORTER_CHART=/path/to/chart.tgz`.
 

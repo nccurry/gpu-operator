@@ -103,7 +103,7 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.True(t, *podSpec.AutomountServiceAccountToken)
 
 	ctr := podSpec.Containers[0]
-	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	defaults, err := dcgmexporter.ChartPortsAndProbes()
 	require.NoError(t, err)
 	assert.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0", ctr.Image)
 	env := envMap(ctr.Env)
@@ -386,7 +386,7 @@ func TestDCGMExporterLoopbackOverridesUseLoopbackHealthProbes(t *testing.T) {
 	assert.True(t, ds.Spec.Template.Spec.HostNetwork)
 	assert.Equal(t, corev1.DNSClusterFirstWithHostNet, ds.Spec.Template.Spec.DNSPolicy)
 	assert.Equal(t, "127.0.0.1", ds.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Host)
-	defaults, err := dcgmexporter.DefaultDeploymentDefaults()
+	defaults, err := dcgmexporter.ChartPortsAndProbes()
 	require.NoError(t, err)
 	healthPort, err := defaults.Port(dcgmexporter.HealthPortName)
 	require.NoError(t, err)

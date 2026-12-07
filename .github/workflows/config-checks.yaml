@@ -39,7 +39,7 @@ jobs:
           python3 -m pip install PyYAML==6.0.3
           python3 .github/scripts/test-update-dcgm-exporter-deployment-defaults.py
           make update-dcgm-exporter-deployment-defaults
-          git diff --exit-code -- internal/dcgmexporter/deployment_defaults.json
+          git diff --exit-code -- internal/dcgmexporter/ports_and_probes.json
 
   validate-csv:
     runs-on: ubuntu-latest

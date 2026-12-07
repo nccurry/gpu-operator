@@ -26,10 +26,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// TestDefaultDeploymentDefaults checks that the packaged chart has separate metrics and health
+// TestChartPortsAndProbes checks that the packaged chart has separate metrics and health
 // ports and the right probe paths.
-func TestDefaultDeploymentDefaults(t *testing.T) {
-	defaults, err := DefaultDeploymentDefaults()
+func TestChartPortsAndProbes(t *testing.T) {
+	defaults, err := ChartPortsAndProbes()
 	require.NoError(t, err)
 
 	metricsPort, err := defaults.Port(MetricsPortName)
@@ -55,10 +55,10 @@ func TestDefaultDeploymentDefaults(t *testing.T) {
 	}
 }
 
-// TestApplyDeploymentDefaults checks how the packaged probes and ports are applied to a
+// TestApplyChartPortsAndProbes checks how the packaged probes and ports are applied to a
 // container.
-func TestApplyDeploymentDefaults(t *testing.T) {
-	defaults, err := DefaultDeploymentDefaults()
+func TestApplyChartPortsAndProbes(t *testing.T) {
+	defaults, err := ChartPortsAndProbes()
 	require.NoError(t, err)
 	container := corev1.Container{
 		Name: "operator-container-name",
@@ -69,7 +69,7 @@ func TestApplyDeploymentDefaults(t *testing.T) {
 		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
 	}
 
-	require.NoError(t, ApplyDeploymentDefaults(&container, false))
+	require.NoError(t, ApplyChartPortsAndProbes(&container, false))
 	assert.Equal(t, "operator-container-name", container.Name)
 	require.Len(t, container.Ports, len(defaults.Ports)+1)
 	assert.Equal(t, defaults.Ports, container.Ports[:len(defaults.Ports)])
@@ -82,24 +82,24 @@ func TestApplyDeploymentDefaults(t *testing.T) {
 	assert.Empty(t, container.StartupProbe.HTTPGet.Host)
 
 	podNetworkProbe := container.StartupProbe
-	require.NoError(t, ApplyDeploymentDefaults(&container, true))
+	require.NoError(t, ApplyChartPortsAndProbes(&container, true))
 	assert.Equal(t, "127.0.0.1", container.StartupProbe.HTTPGet.Host)
 	assert.Equal(t, "127.0.0.1", container.LivenessProbe.HTTPGet.Host)
 	assert.Equal(t, "127.0.0.1", container.ReadinessProbe.HTTPGet.Host)
 
-	fresh, err := DefaultDeploymentDefaults()
+	fresh, err := ChartPortsAndProbes()
 	require.NoError(t, err)
 	assert.Empty(t, podNetworkProbe.HTTPGet.Host)
 	for _, probe := range []*corev1.Probe{fresh.StartupProbe, fresh.LivenessProbe, fresh.ReadinessProbe} {
 		assert.Empty(t, probe.HTTPGet.Host)
 	}
 
-	require.NoError(t, ApplyDeploymentDefaults(&container, false))
+	require.NoError(t, ApplyChartPortsAndProbes(&container, false))
 	assert.Empty(t, container.StartupProbe.HTTPGet.Host)
 }
 
-// TestApplyDeploymentDefaultsRejectsNilContainer checks that reconciliation gets an error when
+// TestApplyChartPortsAndProbesRejectsNilContainer checks that reconciliation gets an error when
 // there is no container to update.
-func TestApplyDeploymentDefaultsRejectsNilContainer(t *testing.T) {
-	require.Error(t, ApplyDeploymentDefaults(nil, false))
+func TestApplyChartPortsAndProbesRejectsNilContainer(t *testing.T) {
+	require.Error(t, ApplyChartPortsAndProbes(nil, false))
 }

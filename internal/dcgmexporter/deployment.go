@@ -17,11 +17,30 @@
 package dcgmexporter
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+)
+
+const (
+	// ConfigFileEnvName selects the generated configuration file in DCGM Exporter.
+	ConfigFileEnvName = "DCGM_EXPORTER_CONFIG_FILE"
+	// ConfigFileDirectory is the mount directory for the generated configuration.
+	ConfigFileDirectory = "/etc/dcgm-exporter/operator/config"
+	// ConfigFileName is the generated configuration file projected into the container.
+	ConfigFileName = "dcgm-exporter.yaml"
+	// ConfigFilePath is the full path of the generated configuration file.
+	ConfigFilePath = ConfigFileDirectory + "/" + ConfigFileName
+	// ConfigVolumeName is the name of the generated configuration volume.
+	ConfigVolumeName = "dcgm-exporter-config"
+	// ConfigAnnotation carries the generated exporter configuration for DownwardAPI projection.
+	ConfigAnnotation = "nvidia.com/dcgm-exporter-config"
 )
 
 // ResolvedConfig contains the settings that both controllers use to build the exporter Pod.
@@ -46,7 +65,7 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 	}
 
 	resolved := ResolvedConfig{Options: options}
-	if err := ApplyDeploymentDefaults(&resolved.ContainerDefaults, options.HostNetwork); err != nil {
+	if err := ApplyChartPortsAndProbes(&resolved.ContainerDefaults, options.HostNetwork); err != nil {
 		return ResolvedConfig{}, err
 	}
 
@@ -77,6 +96,25 @@ func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	container.StartupProbe = defaults.StartupProbe
 	container.LivenessProbe = defaults.LivenessProbe
 	container.ReadinessProbe = defaults.ReadinessProbe
+}
+
+// ValidateConfigAnnotation checks the keys and size of the final Pod annotations before
+// projecting the generated config.
+func ValidateConfigAnnotation(config []byte, annotations map[string]string) error {
+	if value, exists := annotations[ConfigAnnotation]; exists && value != string(config) {
+		return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
+	}
+
+	combined := make(map[string]string, len(annotations)+1)
+	maps.Copy(combined, annotations)
+	combined[ConfigAnnotation] = string(config)
+	errs := apivalidation.ValidateAnnotations(combined, field.NewPath("spec", "template", "metadata", "annotations"))
+	for _, err := range errs {
+		if err.Type == field.ErrorTypeTooLong {
+			return fmt.Errorf("generated dcgm-exporter configuration and other Pod annotations exceed Kubernetes' %d-byte annotation limit; reduce exporter settings or other Pod annotations: %w", apivalidation.TotalAnnotationSizeLimitB, err)
+		}
+	}
+	return errs.ToAggregate()
 }
 
 // generatedConfigVolume projects the Pod annotation into the exporter's config file.
