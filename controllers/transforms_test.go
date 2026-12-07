@@ -2281,12 +2281,12 @@ func expectedExporterPodWiring(expected, input *appsv1.DaemonSet, spec *gpuv1.Cl
 	}
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromString("health"), Host: host},
+			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromString("health"), Host: host, Scheme: corev1.URISchemeHTTP},
 		}}
 	}
 	container.Ports = []corev1.ContainerPort{
-		{Name: "metrics", ContainerPort: 9400},
-		{Name: "health", ContainerPort: 9401},
+		{Name: "metrics", ContainerPort: 9400, Protocol: corev1.ProtocolTCP},
+		{Name: "health", ContainerPort: 9401, Protocol: corev1.ProtocolTCP},
 	}
 	container.StartupProbe = probe("/healthz")
 	container.StartupProbe.PeriodSeconds = 5
