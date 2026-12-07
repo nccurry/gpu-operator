@@ -38,7 +38,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 	assert.NotContains(t, config, "sources", "embedded mode does not need an explicit DCGM source")
 
 	metrics := firstMetric(t, config)
-	assert.Equal(t, DefaultMetricsFilePath, metrics["file"])
+	assert.Equal(t, "/etc/dcgm-exporter/default-counters.csv", metrics["file"])
 	assert.Equal(t, "30s", metrics["every"])
 	enrichment := metrics["enrichment"].(map[string]any)
 	assert.Equal(t, "auto", enrichment["kubernetes"])
@@ -48,8 +48,8 @@ func TestRenderConfigDefaults(t *testing.T) {
 
 	outputs := config["outputs"].(map[string]any)
 	prometheus := outputs["prometheus"].(map[string]any)
-	assert.Equal(t, metricsType, prometheus["type"])
-	assert.Equal(t, metricsSchema, prometheus["schema"])
+	assert.Equal(t, "prometheus", prometheus["type"])
+	assert.Equal(t, "dcgm/v1", prometheus["schema"])
 	assert.Equal(t, defaultPortAddress(t, "", MetricsPortName), prometheus["listen"])
 	assert.Equal(t, defaultPortAddress(t, "", HealthPortName), config["server"].(map[string]any)["listen_health"])
 }
@@ -215,6 +215,6 @@ func firstMetric(t *testing.T, config map[string]any) map[string]any {
 	t.Helper()
 	metrics, ok := config["metrics"].([]any)
 	require.True(t, ok)
-	require.NotEmpty(t, metrics)
+	require.Len(t, metrics, 1)
 	return metrics[0].(map[string]any)
 }

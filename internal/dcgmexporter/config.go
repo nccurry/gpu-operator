@@ -114,6 +114,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	}
 	if options.PodUID || options.PodLabels {
 		allow := append([]string{}, options.PodLabelAllow...)
+		// Users who enabled labels without an allowlist previously received every label.
 		if options.PodLabels && len(allow) == 0 {
 			allow = []string{".*"}
 		}
@@ -125,6 +126,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 			},
 		}
 	}
+	// DRA uses Kubernetes ResourceSlices to map allocated devices to the GPUs the exporter sees.
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
@@ -142,6 +144,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	prometheus["listen"] = fmt.Sprintf(":%d", metricsPort)
 
 	healthListen := fmt.Sprintf(":%d", healthPort)
+	// On the node network, bind health to loopback so kubelet can probe it locally.
 	if options.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", healthPort)
 	}
@@ -184,6 +187,7 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
 		remoteHostEngine = value
 	}
+	// A Pod can reach a host engine on the node's loopback address only with host networking.
 	if isLoopbackHostEngine(remoteHostEngine) {
 		options.HostNetwork = true
 	}

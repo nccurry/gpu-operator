@@ -55,6 +55,7 @@ func usesDedicatedHealth(image string) bool {
 	}
 
 	version := match[1]
+	// In a paired tag, the second version determines which exporter features are available.
 	if match[2] != "" {
 		version = match[2]
 	}
@@ -127,7 +128,7 @@ func ApplyLegacyDeploymentDefaults(container *corev1.Container) {
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
 func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
-	ApplyLegacyDeploymentDefaults(&resolved.ContainerDefaults)
-	return resolved
+	resolvedConfig := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
+	ApplyLegacyDeploymentDefaults(&resolvedConfig.ContainerDefaults)
+	return resolvedConfig
 }

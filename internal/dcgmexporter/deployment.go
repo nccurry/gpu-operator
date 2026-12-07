@@ -56,6 +56,7 @@ type ResolvedConfig struct {
 // ResolveExporterConfig selects matching probes and configuration for the resolved image.
 func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngine string, dra bool) (ResolvedConfig, error) {
 	options := ConfigOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
+	// The older probe uses the metrics listener and the legacy settings do not need a file.
 	if !usesDedicatedHealth(image) {
 		return resolveLegacyConfig(options, spec.Env), nil
 	}
@@ -64,8 +65,8 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 		return ResolvedConfig{}, err
 	}
 
-	resolved := ResolvedConfig{Options: options}
-	if err := ApplyChartPortsAndProbes(&resolved.ContainerDefaults, options.HostNetwork); err != nil {
+	resolvedConfig := ResolvedConfig{Options: options}
+	if err := ApplyChartPortsAndProbes(&resolvedConfig.ContainerDefaults, options.HostNetwork); err != nil {
 		return ResolvedConfig{}, err
 	}
 
@@ -73,19 +74,20 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
-	resolved.ConfigYAML = data
-	resolved.ConfigVolume = generatedConfigVolume()
-	resolved.ConfigVolumeMount = &corev1.VolumeMount{
+	resolvedConfig.ConfigYAML = data
+	resolvedConfig.ConfigVolume = generatedConfigVolume()
+	resolvedConfig.ConfigVolumeMount = &corev1.VolumeMount{
 		Name: ConfigVolumeName, MountPath: ConfigFileDirectory, ReadOnly: true,
 	}
-	resolved.Env = append(slices.Clone(spec.Env), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
-	return resolved, nil
+	resolvedConfig.Env = append(slices.Clone(spec.Env), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+	return resolvedConfig, nil
 }
 
 // ApplyContainerDefaults sets the exporter ports and probes while keeping unrelated ports.
 func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 	defaults := r.ContainerDefaults
 	ports := container.Ports
+	// Remove the dedicated health port from the template when it runs an older exporter.
 	if r.ConfigVolume == nil {
 		ports = slices.DeleteFunc(ports, func(port corev1.ContainerPort) bool {
 			return port.Name == HealthPortName
@@ -105,6 +107,7 @@ func ValidateConfigAnnotation(config []byte, annotations map[string]string) erro
 		return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
 	}
 
+	// Kubernetes limits the total size of all Pod annotations, including the generated YAML.
 	combined := make(map[string]string, len(annotations)+1)
 	maps.Copy(combined, annotations)
 	combined[ConfigAnnotation] = string(config)

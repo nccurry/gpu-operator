@@ -37,6 +37,7 @@ var kubernetesEnvExpansion = regexp.MustCompile(`\$\([A-Za-z_][A-Za-z0-9_]*\)`)
 // Operator-generated v2 configuration file.
 func ValidateConfigFileSelection(args []string, env []gpuv1.EnvVar) error {
 	for _, arg := range args {
+		// Arguments after "--" are positional and cannot select a config file.
 		if arg == "--" {
 			break
 		}
@@ -90,6 +91,7 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 		for _, flag := range flags {
 			if arg == flag {
 				value, source, explicit = "", arg, true
+				// For "--flag value", consume the next argument unless it ends option parsing.
 				if i+1 < len(args) && args[i+1] != "--" {
 					i++
 					value = args[i]
@@ -124,6 +126,7 @@ func effectiveBoolOption(defaultValue bool, args []string, env []gpuv1.EnvVar, e
 			break
 		}
 		for _, flag := range flags {
+			// A boolean flag without an explicit value turns the option on.
 			if arg == flag {
 				value = true
 				break
@@ -163,6 +166,7 @@ func serviceAddressOverride(address string, allowKubernetesExpansion bool, metri
 
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
+		// A single variable such as $(EXPORTER_ADDRESS) can supply the whole host:port.
 		matches := kubernetesEnvExpansion.FindAllStringIndex(address, -1)
 		return len(matches) == 1 && matches[0][0] == 0 && matches[0][1] == len(address)
 	}
