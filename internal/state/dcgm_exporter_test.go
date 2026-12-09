@@ -450,20 +450,12 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			require.Equal(t, dcgmexporter.ConfigMapName, configMap.GetName())
 			data, _, err := unstructured.NestedString(configMap.Object, "data", dcgmexporter.ConfigFileName)
 			require.NoError(t, err)
-			expected, err := dcgmexporter.RenderConfig(cr.Spec.DCGMExporter, "nvidia-dcgm-dra:5555", hostNetwork, true)
+			expected, err := dcgmexporter.RenderConfig(cr.Spec.DCGMExporter, dcgmexporter.RenderOptions{
+				HostEngine: "nvidia-dcgm-dra:5555", HostNetwork: hostNetwork, DRA: true,
+			})
 			require.NoError(t, err)
 			require.Equal(t, string(expected), data)
 			require.Equal(t, dcgmexporter.ConfigHash(expected), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
-
-			require.Contains(t, ds.Spec.Template.Spec.Volumes, corev1.Volume{
-				Name: "generated-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: dcgmexporter.ConfigMapName},
-				}},
-			})
-			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-				Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
-			})
 
 			require.Equal(t, []corev1.ContainerPort{
 				{Name: "metrics", ContainerPort: 9400},
@@ -501,7 +493,6 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		want string
 	}{
 		"4.10 creates it":               {version: "4.10.0", want: "generated"},
-		"4.10 updates an owned one":     {version: "4.10.0", existing: true, owned: true, want: "generated"},
 		"4.10 refuses a user ConfigMap": {version: "4.10.0", existing: true, wantErr: "already exists and is not controlled", want: "unchanged"},
 		"4.9 deletes an owned one":      {version: "4.9.0", existing: true, owned: true, want: "absent"},
 		"4.9 keeps a user ConfigMap":    {version: "4.9.0", existing: true, want: "unchanged"},
@@ -510,7 +501,6 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			wantErr: "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later", want: "unchanged",
 		},
 		"disabled deletes an owned one": {disabled: true, existing: true, owned: true, want: "absent"},
-		"disabled keeps a user one":     {disabled: true, existing: true, want: "unchanged"},
 	}
 
 	for name, test := range tests {

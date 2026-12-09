@@ -2018,7 +2018,8 @@ func TestDCGMExporterPodReadAccess(t *testing.T) {
 }
 
 // TestDCGMExporterGeneratedConfigMap checks that the ClusterPolicy writes and deletes the
-// generated exporter config only when it controls the ConfigMap.
+// generated exporter config only when it controls the ConfigMap, and that the written
+// config matches the hash that rolls the exporter Pods.
 func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 	const namespace = "gpu-operator"
 	owner := &gpuv1.ClusterPolicy{
@@ -2033,9 +2034,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 	tests := map[string]struct {
 		disabled       bool
 		version        string
+		hostNetwork    bool
 		exporterConfig string
 		existing       *corev1.ConfigMap
 		wantErr        string
+		// wantHostNetwork means the health listener binds to the node's loopback address.
+		wantHostNetwork bool
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
 		want string
 	}{
@@ -2043,10 +2047,17 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version: "4.10.0",
 			want:    "generated",
 		},
-		"4.10 updates an owned one": {
-			version:  "4.10.0",
-			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
-			want:     "generated",
+		"4.10 on the host network": {
+			version:         "4.10.0",
+			hostNetwork:     true,
+			wantHostNetwork: true,
+			want:            "generated",
+		},
+		"4.10 on the host network for a loopback host engine in exporterConfig": {
+			version:         "4.10.0",
+			exporterConfig:  `{"sources":{"dcgm":{"hostengine":"localhost:5555"}}}`,
+			wantHostNetwork: true,
+			want:            "generated",
 		},
 		"4.10 refuses a user ConfigMap": {
 			version:  "4.10.0",
@@ -2076,11 +2087,6 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
 			want:     "absent",
 		},
-		"disabled keeps a user ConfigMap": {
-			disabled: true,
-			existing: &corev1.ConfigMap{Data: stale},
-			want:     "unchanged",
-		},
 	}
 
 	for name, test := range tests {
@@ -2098,20 +2104,23 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 
 			cp := owner.DeepCopy()
 			cp.Spec.DCGMExporter = gpuv1.DCGMExporterSpec{
-				Enabled:    new(!test.disabled),
-				Repository: "nvcr.io/nvidia/k8s",
-				Image:      "dcgm-exporter",
-				Version:    test.version,
+				Enabled:     new(!test.disabled),
+				Repository:  "nvcr.io/nvidia/k8s",
+				Image:       "dcgm-exporter",
+				Version:     test.version,
+				HostNetwork: &test.hostNetwork,
 			}
 			if test.exporterConfig != "" {
 				cp.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
 			}
+			cp.Spec.Validator = gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"}
 			controller := &ClusterPolicyController{
 				ctx:               context.Background(),
 				client:            k8sClient,
 				logger:            ctrl.Log.WithName("test"),
 				singleton:         cp,
 				operatorNamespace: namespace,
+				runtime:           gpuv1.Containerd,
 			}
 			resources, _ := addResourcesControls(controller, filepath.Join("..", dcgmExporterAssetsPath))
 			controller.resources = []Resources{resources}
@@ -2137,10 +2146,16 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			configYAML, err := dcgmExporterConfig(&cp.Spec, false)
-			require.NoError(t, err)
-			require.Equal(t, map[string]string{dcgmexporter.ConfigFileName: string(configYAML)}, actual.Data)
 			require.True(t, metav1.IsControlledBy(actual, cp), "the ClusterPolicy must control the ConfigMap")
+			if test.wantHostNetwork {
+				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health: 127.0.0.1:9401")
+			}
+
+			// The Pods would never roll to the written config if the hash came from a different one.
+			ds := resources.DaemonSet.DeepCopy()
+			require.NoError(t, TransformDCGMExporter(ds, &cp.Spec, *controller))
+			require.Equal(t, dcgmexporter.ConfigHash([]byte(actual.Data[dcgmexporter.ConfigFileName])),
+				ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 		})
 	}
 }

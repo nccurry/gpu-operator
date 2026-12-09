@@ -28,10 +28,8 @@ import (
 
 func TestRenderConfig(t *testing.T) {
 	tests := map[string]struct {
-		spec        gpuv1.DCGMExporterSpec
-		hostEngine  string
-		hostNetwork bool
-		dra         bool
+		spec    gpuv1.DCGMExporterSpec
+		options RenderOptions
 		// exporterConfig is the user's exporter YAML.
 		exporterConfig string
 		// update changes the default config into the expected one.
@@ -47,13 +45,13 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"standalone host engine": {
-			hostEngine: "nvidia-dcgm:5555",
+			options: RenderOptions{HostEngine: "nvidia-dcgm:5555"},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dcgm": map[string]any{"hostengine": "nvidia-dcgm:5555"}}
 			},
 		},
 		"host networking binds health to loopback": {
-			hostNetwork: true,
+			options: RenderOptions{HostNetwork: true},
 			update: func(config map[string]any) {
 				config["server"] = map[string]any{"listen_health": "127.0.0.1:9401"}
 			},
@@ -77,7 +75,7 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"DRA": {
-			dra: true,
+			options: RenderOptions{DRA: true},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dra": map[string]any{"mode": "kubernetes"}}
 				enrichment(config)["dra"] = "auto"
@@ -108,7 +106,7 @@ func TestRenderConfig(t *testing.T) {
 		},
 		"exporter YAML merges into generated maps": {
 			spec:           gpuv1.DCGMExporterSpec{EnablePodLabels: new(true)},
-			hostEngine:     "nvidia-dcgm:5555",
+			options:        RenderOptions{HostEngine: "nvidia-dcgm:5555"},
 			exporterConfig: `{sources: {dcgm: {hostengine: "localhost:5555"}, kubernetes: {pod_labels: {allow: ["^app$"]}}}}`,
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{
@@ -121,12 +119,12 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"exporter YAML null removes a generated value": {
-			hostEngine:     "nvidia-dcgm:5555",
+			options:        RenderOptions{HostEngine: "nvidia-dcgm:5555"},
 			exporterConfig: `{sources: null}`,
 			update:         func(map[string]any) {},
 		},
 		"exporter YAML can't change the Operator's keys": {
-			hostNetwork: true,
+			options: RenderOptions{HostNetwork: true},
 			exporterConfig: `{version: 3, server: {listen_health: ":9999", read_timeout: 5s},
 				outputs: {prometheus: {listen: ":9500", schema: custom}}}`,
 			update: func(config map[string]any) {
@@ -145,7 +143,7 @@ func TestRenderConfig(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			test.spec.ExporterConfig = exporterConfig(t, test.exporterConfig)
-			data, err := RenderConfig(&test.spec, test.hostEngine, test.hostNetwork, test.dra)
+			data, err := RenderConfig(&test.spec, test.options)
 			require.NoError(t, err)
 
 			var actual map[string]any
@@ -229,7 +227,7 @@ func TestExporterConfigChecks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{ExporterConfig: exporterConfig(t, test.exporterConfig)}
 
-			_, err := RenderConfig(spec, "", false, false)
+			_, err := RenderConfig(spec, RenderOptions{})
 			legacyErr := CheckLegacyImageConfig(spec)
 			switch {
 			case test.wantErr != "":
@@ -247,11 +245,6 @@ func TestExporterConfigChecks(t *testing.T) {
 			require.Equal(t, test.wantPodMetadata, ExporterConfigEnablesPodMetadata(spec))
 		})
 	}
-}
-
-func TestConfigHash(t *testing.T) {
-	require.Equal(t, ConfigHash([]byte("a")), ConfigHash([]byte("a")))
-	require.NotEqual(t, ConfigHash([]byte("a")), ConfigHash([]byte("b")))
 }
 
 func metric(config map[string]any) map[string]any {

@@ -30,7 +30,6 @@ import (
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
-	"github.com/NVIDIA/gpu-operator/internal/image"
 )
 
 const (
@@ -90,10 +89,9 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 
 	usesConfigFile := false
 	if s.isEnabled(cr) {
-		repository, img, version := s.imageOverride(cr)
-		imagePath, err := image.ImagePath(repository, img, version, s.imageEnvName)
+		imagePath, err := s.imagePath(cr)
 		if err != nil {
-			return SyncStateNotReady, fmt.Errorf("failed to construct %s image path: %w", s.name, err)
+			return SyncStateNotReady, err
 		}
 		usesConfigFile = !dcgmexporter.IsLegacyImage(imagePath)
 		if !usesConfigFile {
@@ -183,7 +181,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	if !dcgmexporter.IsLegacyImage(imagePath) {
 		// The exporter reaches a DCGM on the node's localhost only on the node network.
 		hostNetwork = hostNetwork || dcgmexporter.HostEngineIsLoopback(spec)
-		data, err := dcgmexporter.RenderConfig(spec, remoteHostEngine, hostNetwork, true)
+		data, err := dcgmexporter.RenderConfig(spec, dcgmexporter.RenderOptions{
+			HostEngine: remoteHostEngine, HostNetwork: hostNetwork, DRA: true,
+		})
 		if err != nil {
 			return nil, err
 		}
