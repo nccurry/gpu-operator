@@ -1,0 +1,85 @@
+/**
+# Copyright (c) NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+**/
+
+package state
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	gpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
+)
+
+// daemonSetSecurityContextRenderer is implemented by the GPUCluster operand states.
+type daemonSetSecurityContextRenderer interface {
+	getManifestObjects(context.Context, *gpuv1alpha1.GPUCluster, InfoCatalog) ([]*unstructured.Unstructured, error)
+}
+
+// TestGPUClusterDaemonSetPodSecurityContext renders the shared setting through each operand.
+func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
+	states := map[string]func(*testing.T) daemonSetSecurityContextRenderer{
+		"standalone DCGM": func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDCGMState(t) },
+		"DCGM exporter":   func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDCGMExporterState(t, false) },
+		"DRA plugin":      func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDRAState(t) },
+		"DRA validator":   func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDRAValidationState(t) },
+	}
+
+	for name, newState := range states {
+		t.Run(name, func(t *testing.T) {
+			state := newState(t)
+			cr := exporterCR(&gpuv1.DCGMExporterSpec{})
+			cr.Spec.DCGM = &gpuv1.DCGMSpec{Enabled: new(true)}
+			catalog := draSupportedCatalog()
+
+			objects, err := state.getManifestObjects(t.Context(), cr, catalog)
+			require.NoError(t, err)
+			original := findDaemonSet(t, objects).Spec.Template.Spec
+
+			cr.Spec.Daemonsets.PodSecurityContext = &corev1.PodSecurityContext{
+				FSGroup:            new(int64(2000)),
+				SupplementalGroups: []int64{3000},
+			}
+			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
+			require.NoError(t, err)
+			configured := findDaemonSet(t, objects).Spec.Template.Spec
+			assert.Equal(t, cr.Spec.Daemonsets.PodSecurityContext, configured.SecurityContext)
+			assert.Equal(t, original.Containers, configured.Containers)
+			assert.Equal(t, original.InitContainers, configured.InitContainers)
+
+			// Start with a persisted DaemonSet that already has the shared setting.
+			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).
+				WithObjects(findByKind(objects, "DaemonSet")).Build()
+			skel := newTestSkel(t, k8sClient)
+
+			// Clearing the setting restores the defaults on the persisted template.
+			cr.Spec.Daemonsets.PodSecurityContext = nil
+			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
+			require.NoError(t, err)
+			latest, err := skel.createOrUpdateObjs(t.Context(), func(*unstructured.Unstructured) error {
+				return nil
+			}, []*unstructured.Unstructured{findByKind(objects, "DaemonSet")})
+			require.NoError(t, err)
+			assert.Equal(t, original, findDaemonSet(t, latest).Spec.Template.Spec)
+		})
+	}
+}

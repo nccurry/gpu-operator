@@ -74,8 +74,8 @@ spec:
                       and services.
                     type: object
                   podSecurityContext:
-                    description: 'Optional: Set pod-level security context for all
-                      DaemonSet pods (applies as defaults to all containers)'
+                    description: PodSecurityContext sets Pod-level defaults for operand
+                      DaemonSets. NVIDIA driver CRs use their own setting.
                     properties:
                       appArmorProfile:
                         description: |-
