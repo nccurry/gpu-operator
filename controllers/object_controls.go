@@ -391,7 +391,8 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	"nvidia-dcgm-exporter-read-pods": func(config *gpuv1.ClusterPolicySpec) bool {
 		return config.DCGMExporter.IsKubernetesPodMetadataEnabled() ||
-			dcgmExporterEnvEnablesPodMetadata(config.DCGMExporter.Env)
+			dcgmExporterEnvEnablesPodMetadata(config.DCGMExporter.Env) ||
+			dcgmexporter.ExporterConfigEnablesPodMetadata(&config.DCGMExporter)
 	},
 }
 
@@ -486,6 +487,10 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 		return gpuv1.NotReady, err
 	}
 	if dcgmexporter.IsLegacyImage(image) {
+		// Fail before the DaemonSet state, so a running exporter keeps its config.
+		if err := dcgmexporter.CheckLegacyImageConfig(&config.DCGMExporter); err != nil {
+			return gpuv1.NotReady, err
+		}
 		return gpuv1.Ready, dcgmexporter.DeleteOwnedConfigMap(n.ctx, n.client, obj.Namespace, n.singleton)
 	}
 
@@ -1785,7 +1790,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	// Override the base asset's automountServiceAccountToken=false when the
 	// configuration reads from the Kubernetes API.
-	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
+	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) ||
+		dcgmexporter.ExporterConfigEnablesPodMetadata(&config.DCGMExporter) {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
@@ -1929,7 +1935,7 @@ func dcgmExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork bool) ([]by
 // dcgmExporterHostNetwork reports whether the exporter runs on the node network: when the
 // user asks for it, or to reach a DCGM on the node's localhost (DGX BaseOS).
 func dcgmExporterHostNetwork(config *gpuv1.ClusterPolicySpec, exporter *corev1.Container) bool {
-	if config.DCGMExporter.IsHostNetworkEnabled() {
+	if config.DCGMExporter.IsHostNetworkEnabled() || dcgmexporter.HostEngineIsLoopback(&config.DCGMExporter) {
 		return true
 	}
 	return !config.DCGM.IsEnabled() && strings.HasPrefix(getContainerEnv(exporter, DCGMRemoteEngineEnvName), "localhost")

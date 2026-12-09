@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -1481,9 +1482,11 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 	tests := map[string]struct {
 		version     string
 		hostNetwork bool
-		env         []gpuv1.EnvVar
-		wantLegacy  bool
-		wantEnv     map[string]string
+		// loopbackHostEngine points exporterConfig at a DCGM on the node's localhost.
+		loopbackHostEngine bool
+		env                []gpuv1.EnvVar
+		wantLegacy         bool
+		wantEnv            map[string]string
 	}{
 		"4.9 keeps the env vars": {
 			version:    "4.9.0",
@@ -1508,6 +1511,11 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			version:     "4.10.0",
 			hostNetwork: true,
 			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
+		"4.10 on the host network for a loopback host engine in exporterConfig": {
+			version:            "4.10.0",
+			loopbackHostEngine: true,
+			wantEnv:            map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
 		},
 		"4.10 passes user env vars through": {
 			version: "4.10.0",
@@ -1535,12 +1543,16 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				},
 				Validator: gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"},
 			}
+			if test.loopbackHostEngine {
+				spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"dcgm":{"hostengine":"localhost:5555"}}}`)}
+			}
 			ds := asset.DeepCopy()
 			require.NoError(t, TransformDCGMExporter(ds, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
 
 			podSpec := ds.Spec.Template.Spec
 			container := podSpec.Containers[0]
-			require.Equal(t, test.hostNetwork, podSpec.HostNetwork)
+			hostNetwork := test.hostNetwork || test.loopbackHostEngine
+			require.Equal(t, hostNetwork, podSpec.HostNetwork)
 			for name, value := range test.wantEnv {
 				require.Equal(t, value, getContainerEnv(&container, name), "env var %s", name)
 			}
@@ -1563,7 +1575,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				}
 			}
 
-			configYAML, err := dcgmExporterConfig(spec, test.hostNetwork)
+			configYAML, err := dcgmExporterConfig(spec, hostNetwork)
 			require.NoError(t, err)
 			require.Equal(t, dcgmexporter.ConfigHash(configYAML), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 			require.Contains(t, podSpec.Volumes, corev1.Volume{
@@ -1581,7 +1593,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				{Name: "health", ContainerPort: 9401},
 			}, container.Ports)
 			host := ""
-			if test.hostNetwork {
+			if hostNetwork {
 				host = "127.0.0.1"
 			}
 			healthGet := func(path string) corev1.ProbeHandler {

@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1979,6 +1980,43 @@ func TestDCGMExporter(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterPodReadAccess checks that the exporter gets Pod read access and a service
+// account token when the typed fields, its env vars or exporterConfig turn on pod metadata.
+func TestDCGMExporterPodReadAccess(t *testing.T) {
+	tests := map[string]struct {
+		spec gpuv1.DCGMExporterSpec
+		want bool
+	}{
+		"off":   {},
+		"typed": {spec: gpuv1.DCGMExporterSpec{EnablePodUID: new(true)}, want: true},
+		"env":   {spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{{Name: DCGMExporterPodLabelsEnvName, Value: "true"}}}, want: true},
+		"exporterConfig pod labels": {
+			spec: gpuv1.DCGMExporterSpec{ExporterConfig: &apiextensionsv1.JSON{
+				Raw: []byte(`{"sources":{"kubernetes":{"pod_labels":{"enabled":true}}}}`),
+			}},
+			want: true,
+		},
+		"exporterConfig without pod metadata": {
+			spec: gpuv1.DCGMExporterSpec{ExporterConfig: &apiextensionsv1.JSON{
+				Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":false}}}`),
+			}},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: test.spec}
+			spec.DCGMExporter.Repository, spec.DCGMExporter.Image, spec.DCGMExporter.Version = "nvcr.io/nvidia/k8s", "dcgm-exporter", "4.10.0"
+			require.Equal(t, test.want, isRBACEnabled("nvidia-dcgm-exporter-read-pods", spec))
+
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+			require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec,
+				ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+			require.Equal(t, test.want, ptr.Deref(ds.Spec.Template.Spec.AutomountServiceAccountToken, false))
+		})
+	}
+}
+
 // TestDCGMExporterGeneratedConfigMap checks that the ClusterPolicy writes and deletes the
 // generated exporter config only when it controls the ConfigMap.
 func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
@@ -1993,10 +2031,11 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 	stale := map[string]string{dcgmexporter.ConfigFileName: "stale"}
 
 	tests := map[string]struct {
-		disabled bool
-		version  string
-		existing *corev1.ConfigMap
-		wantErr  string
+		disabled       bool
+		version        string
+		exporterConfig string
+		existing       *corev1.ConfigMap
+		wantErr        string
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
 		want string
 	}{
@@ -2019,6 +2058,13 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version:  "4.9.0",
 			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
 			want:     "absent",
+		},
+		"4.9 with exporterConfig fails and keeps an owned one": {
+			version:        "4.9.0",
+			exporterConfig: `{"observability":{"logs":{"format":"json"}}}`,
+			existing:       &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			wantErr:        "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later",
+			want:           "unchanged",
 		},
 		"4.9 keeps a user ConfigMap": {
 			version:  "4.9.0",
@@ -2057,6 +2103,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				Image:      "dcgm-exporter",
 				Version:    test.version,
 			}
+			if test.exporterConfig != "" {
+				cp.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
+			}
 			controller := &ClusterPolicyController{
 				ctx:               context.Background(),
 				client:            k8sClient,
@@ -2084,7 +2133,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			case "unchanged":
 				require.NoError(t, err)
 				require.Equal(t, stale, actual.Data)
-				require.Empty(t, actual.OwnerReferences)
+				require.Len(t, actual.OwnerReferences, len(test.existing.OwnerReferences))
 				return
 			}
 			require.NoError(t, err)
