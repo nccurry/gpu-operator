@@ -172,19 +172,21 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
 }
 
-// TestDCGMExporterHPCJobMapping checks that the exporter setting and both mount paths agree.
 func TestDCGMExporterHPCJobMapping(t *testing.T) {
-	const defaultDirectory = "/var/lib/dcgm-exporter/job-mapping"
-	const customDirectory = "/var/lib/dcgm-exporter/jobs # team"
-
-	for name, tc := range map[string]struct {
+	cases := map[string]struct {
 		directory string
-		want      string
+		expected  string
 	}{
-		"default": {want: defaultDirectory},
-		// A space before # starts a YAML comment when the path is unquoted.
-		"custom directory with hash": {directory: customDirectory, want: customDirectory},
-	} {
+		"default directory": {
+			expected: "/var/lib/dcgm-exporter/job-mapping",
+		},
+		// Unquoted, " #" starts a YAML comment and cuts the path short.
+		"directory with space and hash": {
+			directory: "/var/lib/dcgm-exporter/jobs # team",
+			expected:  "/var/lib/dcgm-exporter/jobs # team",
+		},
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
 			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -194,18 +196,17 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 				},
 			})
 
-			objects, err := s.getManifestObjects(t.Context(), cr, draSupportedCatalog())
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 			require.NoError(t, err)
 
-			ds := findDaemonSet(t, objects)
+			ds := findDaemonSet(t, objs)
 			container := ds.Spec.Template.Spec.Containers[0]
-			assert.Equal(t, tc.want, envMap(container.Env)["DCGM_HPC_JOB_MAPPING_DIR"])
-
-			volume := findVolume(t, ds, "hpc-job-mapping")
-			require.NotNil(t, volume.HostPath)
-			assert.Equal(t, tc.want, volume.HostPath.Path)
+			assert.Equal(t, tc.expected, envMap(container.Env)["DCGM_HPC_JOB_MAPPING_DIR"])
+			vol := findVolume(t, ds, "hpc-job-mapping")
+			require.NotNil(t, vol.HostPath)
+			assert.Equal(t, tc.expected, vol.HostPath.Path)
 			assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-				Name: "hpc-job-mapping", MountPath: tc.want, ReadOnly: true,
+				Name: "hpc-job-mapping", MountPath: tc.expected, ReadOnly: true,
 			})
 		})
 	}
