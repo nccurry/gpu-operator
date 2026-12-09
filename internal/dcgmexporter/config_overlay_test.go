@@ -411,7 +411,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			resolved, err := ResolveExporterConfig(t.Context(), nil, "", image, spec, "", false)
 			require.NoError(t, err)
 			assert.False(t, resolved.ReadPods)
-			assert.True(t, resolved.Options.HostNetwork)
+			assert.True(t, resolved.HostNetwork)
 			assert.Equal(t, []string{
 				"--address=:9400",
 				"-r=localhost:5555",
@@ -470,7 +470,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, spec.Args, resolved.Args, image)
 			assert.Contains(t, resolved.Env, spec.Env[0], image)
-			assert.False(t, resolved.Options.HostNetwork, image)
+			assert.False(t, resolved.HostNetwork, image)
 			assert.Empty(t, resolved.Warnings, image)
 		}
 	})
@@ -480,7 +480,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 		resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, spec.Args, resolved.Args)
-		assert.True(t, resolved.Options.HostNetwork)
+		assert.True(t, resolved.HostNetwork)
 
 		spec.Env = []gpuv1.EnvVar{{Name: "REMOTE_FLAG", Value: "--remote-hostengine-info"}}
 		spec.Args[0] = "$(REMOTE_FLAG)"

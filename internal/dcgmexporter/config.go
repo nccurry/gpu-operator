@@ -47,8 +47,8 @@ const (
 	podUIDEnvName           = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
 )
 
-// ConfigOptions contains settings that the Operator owns in exporter config.
-type ConfigOptions struct {
+// configOptions contains settings that the Operator owns in exporter config.
+type configOptions struct {
 	MetricsFilePath   string
 	MetricsConfigName string
 	HostEngine        string
@@ -86,7 +86,7 @@ func newDefaultConfig() map[string]any {
 }
 
 // baseConfig adds settings selected for this workload before the user overlay is applied.
-func baseConfig(options ConfigOptions) map[string]any {
+func baseConfig(options configOptions) map[string]any {
 	config := newDefaultConfig()
 	metric := config["metrics"].([]any)[0].(map[string]any)
 	// The legacy environment path uses the same resolved collector file.
@@ -142,11 +142,11 @@ func marshalConfig(config map[string]any) ([]byte, error) {
 	return data, nil
 }
 
-// ConfigOptionsFromSpec reads Operator settings shared by both exporter modes.
+// configOptionsFromSpec reads Operator settings shared by both exporter modes.
 // Legacy args and environment variables remain on the container and keep their
 // exporter-defined precedence.
-func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, dra bool) ConfigOptions {
-	options := ConfigOptions{
+func configOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, dra bool) configOptions {
+	options := configOptions{
 		MetricsFilePath: DefaultMetricsFilePath,
 		HostEngine:      hostEngine,
 		HostNetwork:     hostNetwork,

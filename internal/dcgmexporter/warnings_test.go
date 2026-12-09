@@ -35,7 +35,7 @@ func TestExplicitEmptyLegacyCSVWarns(t *testing.T) {
 	resolved, err := ResolveExporterConfig(t.Context(), nil, "gpu-operator", "dcgm-exporter:4.10.0", spec, "", false)
 	require.NoError(t, err)
 	assert.Equal(t, []ConfigWarning{{Field: configField + ".name", Replacement: "dcgmExporter.config.metrics"}}, resolved.Warnings)
-	assert.Empty(t, resolved.Options.MetricsConfigName)
+	assert.Empty(t, resolved.options.MetricsConfigName)
 }
 
 // TestExporterWarningLog checks explicit deprecated values are logged once per generation.

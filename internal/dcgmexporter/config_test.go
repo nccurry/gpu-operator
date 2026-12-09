@@ -27,13 +27,13 @@ import (
 )
 
 // renderConfigFixture renders the base config for focused default tests.
-func renderConfigFixture(options ConfigOptions) ([]byte, error) {
+func renderConfigFixture(options configOptions) ([]byte, error) {
 	return marshalConfig(baseConfig(options))
 }
 
 // TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
-	configYAML, err := renderConfigFixture(ConfigOptionsFromSpec(&gpuv1.DCGMExporterSpec{}, "", false, false))
+	configYAML, err := renderConfigFixture(configOptionsFromSpec(&gpuv1.DCGMExporterSpec{}, "", false, false))
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
@@ -60,7 +60,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 // TestRenderConfigUsesOperatorInputs checks that the generated file includes the settings
 // selected by the Operator.
 func TestRenderConfigUsesOperatorInputs(t *testing.T) {
-	configYAML, err := renderConfigFixture(ConfigOptions{
+	configYAML, err := renderConfigFixture(configOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
 		HostEngine:       "nvidia-dcgm:5555",
 		HostNetwork:      true,
@@ -150,8 +150,8 @@ func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			resolved, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.9.0", &test.spec, "", false)
 			require.NoError(t, err)
-			assert.Equal(t, test.wantUID, resolved.Options.PodUID)
-			assert.Equal(t, test.wantLabel, resolved.Options.PodLabels)
+			assert.Equal(t, test.wantUID, resolved.options.PodUID)
+			assert.Equal(t, test.wantLabel, resolved.options.PodLabels)
 			assert.Equal(t, test.wantUID || test.wantLabel, resolved.ReadPods)
 		})
 	}

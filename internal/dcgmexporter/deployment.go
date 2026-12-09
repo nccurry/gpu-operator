@@ -58,7 +58,8 @@ const (
 
 // ResolvedConfig contains the settings that both controllers use to build the exporter Pod.
 type ResolvedConfig struct {
-	Options           ConfigOptions
+	HostNetwork       bool
+	HPCJobMappingDir  string
 	ContainerDefaults corev1.Container
 	Args              []string
 	Env               []gpuv1.EnvVar
@@ -69,6 +70,7 @@ type ResolvedConfig struct {
 	ConfigMapData     bool
 	Warnings          []ConfigWarning
 
+	options       configOptions
 	effectiveArgs []string
 	effectiveEnv  []gpuv1.EnvVar
 }
@@ -87,7 +89,7 @@ func ResolveExporterConfig(
 		return ResolvedConfig{}, err
 	}
 
-	options := ConfigOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
+	options := configOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
 	if input.csvName != nil {
 		options.MetricsConfigName = *input.csvName
 	}
@@ -105,7 +107,7 @@ func ResolveExporterConfig(
 		if err != nil {
 			return ResolvedConfig{}, err
 		}
-		resolvedConfig.ReadPods = dra || resolvedConfig.Options.PodUID || resolvedConfig.Options.PodLabels
+		resolvedConfig.ReadPods = dra || resolvedConfig.options.PodUID || resolvedConfig.options.PodLabels
 		resolvedConfig.ConfigMapData = usesConfigMapData(resolvedConfig.configMapDataSelector())
 		return resolvedConfig, nil
 	}
@@ -117,7 +119,10 @@ func ResolveExporterConfig(
 		}
 	}
 
-	resolvedConfig := ResolvedConfig{Options: options}
+	resolvedConfig := ResolvedConfig{
+		options:          options,
+		HPCJobMappingDir: options.HPCJobMappingDir,
+	}
 	if err := resolvedConfig.protectOptions(spec); err != nil {
 		return ResolvedConfig{}, err
 	}
@@ -137,9 +142,9 @@ func ResolveExporterConfig(
 	if hasRemoteOverride {
 		remote = remoteOverride
 	}
-	resolvedConfig.Options.HostNetwork = options.HostNetwork || isLoopbackHostEngine(remote)
+	resolvedConfig.HostNetwork = options.HostNetwork || isLoopbackHostEngine(remote)
 	host := ""
-	if resolvedConfig.Options.HostNetwork {
+	if resolvedConfig.HostNetwork {
 		host = "127.0.0.1"
 	}
 
@@ -149,7 +154,9 @@ func ResolveExporterConfig(
 		{Name: HealthPortName, ContainerPort: HealthPort},
 	}
 
-	config := baseConfig(resolvedConfig.Options)
+	// The generated health bind follows the same network setting as the Pod and probes.
+	resolvedConfig.options.HostNetwork = resolvedConfig.HostNetwork
+	config := baseConfig(resolvedConfig.options)
 	metric, err := resolvedConfig.applyOverlay(config, input.overlay)
 	if err != nil {
 		return ResolvedConfig{}, err
@@ -226,7 +233,7 @@ func (r ResolvedConfig) ApplyContainerDefaults(container *corev1.Container) {
 
 // MetricsConfigVolume mounts the selected CSV by directory so edits reach the running Pod.
 func (r ResolvedConfig) MetricsConfigVolume() (*corev1.Volume, *corev1.VolumeMount) {
-	if r.Options.MetricsConfigName == "" {
+	if r.options.MetricsConfigName == "" {
 		return nil, nil
 	}
 
@@ -234,7 +241,7 @@ func (r ResolvedConfig) MetricsConfigVolume() (*corev1.Volume, *corev1.VolumeMou
 	volume := &corev1.Volume{
 		Name: volumeName,
 		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: r.Options.MetricsConfigName},
+			LocalObjectReference: corev1.LocalObjectReference{Name: r.options.MetricsConfigName},
 			Items:                []corev1.KeyToPath{{Key: metricsConfigKey, Path: metricsConfigKey}},
 		}},
 	}

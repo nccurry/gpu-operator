@@ -162,7 +162,7 @@ func (deployment clusterPolicyExporterConfig) transformDaemonSet(
 	}
 
 	// Keep cluster DNS available when the exporter uses the node network.
-	if resolvedConfig.Options.HostNetwork {
+	if resolvedConfig.HostNetwork {
 		obj.Spec.Template.Spec.HostNetwork = true
 		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 	} else {
@@ -183,8 +183,8 @@ func (deployment clusterPolicyExporterConfig) transformDaemonSet(
 	}
 
 	// Mount the node directory that the exporter reads to label metrics with HPC job IDs.
-	if resolvedConfig.Options.HPCJobMappingDir != "" {
-		jobMappingDir := resolvedConfig.Options.HPCJobMappingDir
+	if resolvedConfig.HPCJobMappingDir != "" {
+		jobMappingDir := resolvedConfig.HPCJobMappingDir
 
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
 		container.VolumeMounts = append(container.VolumeMounts, jobMappingVolMount)

@@ -53,11 +53,21 @@ func TestResolveExporterConfig(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{tc.envOverride}}
+			spec := &gpuv1.DCGMExporterSpec{
+				Env:         []gpuv1.EnvVar{tc.envOverride},
+				HostNetwork: new(true),
+				HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{
+					Enabled:   new(true),
+					Directory: "/var/run/gpu-jobs",
+				},
+			}
 
 			resolved, err := ResolveExporterConfig(t.Context(), nil, "", tc.image, spec, "", false)
 			require.NoError(t, err)
 
+			// Both renderers need these settings independent of how the exporter is configured.
+			require.True(t, resolved.HostNetwork)
+			require.Equal(t, "/var/run/gpu-jobs", resolved.HPCJobMappingDir)
 			require.Equal(t, tc.probePath, resolved.ContainerDefaults.StartupProbe.HTTPGet.Path)
 			var matchingEnv []gpuv1.EnvVar
 			for _, variable := range resolved.Env {

@@ -91,7 +91,7 @@ func (r *ResolvedConfig) protectServer(config, base map[string]any) error {
 
 	r.keepConfigValue(server, "listen_health", "server.listen_health", health, func(value any) bool {
 		address, ok := value.(string)
-		if !ok || r.Options.HostNetwork {
+		if !ok || r.HostNetwork {
 			return ok && address == health
 		}
 
@@ -176,7 +176,7 @@ func (r *ResolvedConfig) applyOverlay(base, overlay map[string]any) (map[string]
 		return nil, fmt.Errorf("%s.metrics[0] requires a name and either a CSV file or inline fields", configField)
 	}
 
-	if r.Options.MetricsConfigName != "" {
+	if r.options.MetricsConfigName != "" {
 		r.keepConfigValue(metrics, "file", "metrics[0].file", CustomMetricsFilePath, exactConfigValue(CustomMetricsFilePath))
 		if len(fields) > 0 {
 			r.Warnings = append(r.Warnings, ConfigWarning{Field: configField + ".metrics[0].fields", ManagedValue: CustomMetricsFilePath})
@@ -269,14 +269,14 @@ func (r *ResolvedConfig) protectSources(config, metric map[string]any) error {
 		// The compatible API-backed collector replaces any CSV selected by YAML.
 		file = ""
 	}
-	if r.Options.MetricsConfigName == "" && usesManagedMetricsPath(file) {
+	if r.options.MetricsConfigName == "" && usesManagedMetricsPath(file) {
 		return fmt.Errorf(
 			"%s.metrics[0].file selects the Operator's custom CSV path without the mount from %s.name",
 			configField, configField,
 		)
 	}
 
-	if _, hasDCGM := sources["dcgm"]; hasDCGM || r.Options.HostEngine != "" {
+	if _, hasDCGM := sources["dcgm"]; hasDCGM || r.options.HostEngine != "" {
 		dcgm, err := configSection(sources, "dcgm", "sources.dcgm")
 		if err != nil {
 			return err
@@ -284,11 +284,11 @@ func (r *ResolvedConfig) protectSources(config, metric map[string]any) error {
 		if address, ok := dcgm["hostengine"].(string); ok {
 			dcgm["hostengine"] = strings.TrimSpace(address)
 		}
-		r.keepConfigValue(dcgm, "hostengine", "sources.dcgm.hostengine", r.Options.HostEngine, func(value any) bool {
+		r.keepConfigValue(dcgm, "hostengine", "sources.dcgm.hostengine", r.options.HostEngine, func(value any) bool {
 			address, ok := value.(string)
 			return ok &&
-				(r.Options.HostEngine == "" || strings.TrimSpace(address) != "") &&
-				(r.Options.HostNetwork || !isLoopbackHostEngine(address))
+				(r.options.HostEngine == "" || strings.TrimSpace(address) != "") &&
+				(r.HostNetwork || !isLoopbackHostEngine(address))
 		})
 	}
 	return nil
@@ -310,7 +310,7 @@ func (r *ResolvedConfig) configurePodMetadata(kubernetes, enrichment map[string]
 		podLabelsFlags...,
 	)
 	// Older settings treated a missing allowlist as "all labels".
-	legacyLabels := effectiveBoolOption(r.Options.PodLabels, r.effectiveArgs, r.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
+	legacyLabels := effectiveBoolOption(r.options.PodLabels, r.effectiveArgs, r.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
 	if labels && legacyLabels {
 		if _, present := podLabels["allow"]; !present {
 			podLabels["allow"] = []string{".*"}
@@ -328,7 +328,7 @@ func (r *ResolvedConfig) configurePodMetadata(kubernetes, enrichment map[string]
 		kubernetesFlags...,
 	)
 	// GPUCluster keeps its Pod access for DRA attribution.
-	r.ReadPods = r.Options.DRA || useKubernetes && (uid || labels)
+	r.ReadPods = r.options.DRA || useKubernetes && (uid || labels)
 	return nil
 }
 
@@ -336,7 +336,7 @@ func (r *ResolvedConfig) configurePodMetadata(kubernetes, enrichment map[string]
 func (r *ResolvedConfig) checkDRA(sources, enrichment map[string]any) error {
 	dra := effectiveBoolOption(settingEnabled(enrichment["dra"]), r.effectiveArgs, r.effectiveEnv, enableDRAEnvName, enableDRAFlags...)
 	_, hasSource := sources["dra"]
-	if !r.Options.DRA && (dra || hasSource) {
+	if !r.options.DRA && (dra || hasSource) {
 		return fmt.Errorf("%s DRA settings require the GPUCluster DRA exporter", configField)
 	}
 	if hasSource {
@@ -361,7 +361,7 @@ func (r *ResolvedConfig) checkDRA(sources, enrichment map[string]any) error {
 
 // checkHPC makes the effective mapping directory match the configured host mount.
 func (r *ResolvedConfig) checkHPC(sources, enrichment map[string]any) error {
-	mount := r.Options.HPCJobMappingDir
+	mount := r.HPCJobMappingDir
 	hpc, err := configSection(sources, "hpc_jobs", "sources.hpc_jobs")
 	if err != nil {
 		return err

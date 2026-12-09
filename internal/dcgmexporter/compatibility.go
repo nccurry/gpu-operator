@@ -73,7 +73,7 @@ func usesDedicatedHealth(image string) bool {
 
 // legacyEnv passes the Operator's settings as environment variables for older images.
 // Explicit user variables replace the corresponding defaults.
-func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
+func legacyEnv(options configOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
 		{Name: metricsListenEnvName, Value: ":" + strconv.Itoa(int(metricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
@@ -119,8 +119,12 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 }
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
-func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) (ResolvedConfig, error) {
-	resolvedConfig := ResolvedConfig{Options: options}
+func resolveLegacyConfig(options configOptions, spec *gpuv1.DCGMExporterSpec) (ResolvedConfig, error) {
+	resolvedConfig := ResolvedConfig{
+		HostNetwork:      options.HostNetwork,
+		HPCJobMappingDir: options.HPCJobMappingDir,
+		options:          options,
+	}
 	legacyOptions := append(resolvedConfig.sharedOptions(), listenerOption(),
 		protectedOption{
 			envName:      configMapDataEnvName,
@@ -131,14 +135,14 @@ func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) (R
 		return ResolvedConfig{}, err
 	}
 
-	resolvedConfig.Options.PodUID = effectiveBoolOption(
+	resolvedConfig.options.PodUID = effectiveBoolOption(
 		options.PodUID,
 		resolvedConfig.effectiveArgs,
 		resolvedConfig.effectiveEnv,
 		podUIDEnvName,
 		podUIDFlags...,
 	)
-	resolvedConfig.Options.PodLabels = effectiveBoolOption(
+	resolvedConfig.options.PodLabels = effectiveBoolOption(
 		options.PodLabels,
 		resolvedConfig.effectiveArgs,
 		resolvedConfig.effectiveEnv,
@@ -155,10 +159,10 @@ func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) (R
 		hostEngine = remoteOverride
 	}
 	if isLoopbackHostEngine(hostEngine) {
-		resolvedConfig.Options.HostNetwork = true
+		resolvedConfig.HostNetwork = true
 	}
 
-	resolvedConfig.Env = legacyEnv(resolvedConfig.Options, resolvedConfig.Env)
+	resolvedConfig.Env = legacyEnv(resolvedConfig.options, resolvedConfig.Env)
 	resolvedConfig.ContainerDefaults = exporterProbes(intstr.FromInt32(metricsPort), "/health", "/health", "")
 	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: metricsPort}}
 	return resolvedConfig, nil

@@ -66,8 +66,8 @@ type protectedOption struct {
 
 // protectOptions drops explicit options that can override deployment wiring after YAML loads.
 func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec) error {
-	collectorPath := r.Options.MetricsFilePath
-	hpcMount := r.Options.HPCJobMappingDir
+	collectorPath := r.options.MetricsFilePath
+	hpcMount := r.HPCJobMappingDir
 	options := []protectedOption{
 		{
 			envName:      ConfigFileEnvName,
@@ -103,7 +103,7 @@ func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec) error {
 			flags:        collectorsFlags,
 			managedValue: collectorPath,
 			accepts: func(value string) bool {
-				if r.Options.MetricsConfigName != "" {
+				if r.options.MetricsConfigName != "" {
 					return value == collectorPath
 				}
 				return value != "" && value != oldMetricsFilePath
@@ -114,7 +114,7 @@ func (r *ResolvedConfig) protectOptions(spec *gpuv1.DCGMExporterSpec) error {
 			flags:        configMapDataFlags,
 			managedValue: collectorPath,
 			accepts: func(value string) bool {
-				return r.Options.MetricsConfigName == "" || !usesConfigMapData(value)
+				return r.options.MetricsConfigName == "" || !usesConfigMapData(value)
 			},
 		},
 		{
@@ -185,7 +185,7 @@ func (r *ResolvedConfig) sharedOptions() []protectedOption {
 		{
 			envName:      remoteHostEngineEnvName,
 			flags:        remoteHostEngineFlags,
-			managedValue: r.Options.HostEngine,
+			managedValue: r.options.HostEngine,
 			accepts: func(value string) bool {
 				return strings.TrimSpace(value) != ""
 			},
