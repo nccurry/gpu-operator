@@ -66,16 +66,8 @@ func restMapperWithServiceMonitor(present bool) meta.RESTMapper {
 func newTestDCGMExporterState(t *testing.T, serviceMonitorCRD bool) *configurableState {
 	t.Helper()
 	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
-	var csvMaps []client.Object
-	for _, name := range []string{"custom-dcgm-exporter-metrics", "counters", "csv-one", "csv-two", "true"} {
-		csvMaps = append(csvMaps, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-operator"},
-			Data:       map[string]string{"dcgm-metrics.csv": "DCGM_FI_DEV_GPU_TEMP,gauge,GPU temperature"},
-		})
-	}
 	client := fake.NewClientBuilder().
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD)).
-		WithObjects(csvMaps...).
 		Build()
 	s, err := NewStateDCGMExporter(client, client, "test-operator", runtime.NewScheme(), dcgmExporterManifestDir)
 	require.NoError(t, err)

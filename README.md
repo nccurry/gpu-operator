@@ -127,16 +127,16 @@ The Operator owns the file selector, the YAML `version` field, the single Promet
 - When the Operator manages standalone DCGM, the exporter defaults to `nvidia-dcgm:5555` for ClusterPolicy or `nvidia-dcgm-dra:5555` for GPUCluster. Set `config.sources.dcgm.hostengine` to scrape a different host engine while keeping the Operator-managed DCGM service running. A host-engine flag or environment variable continues to take precedence. Use `dcgmExporter.hostNetwork: true` for a loopback address in YAML or an address that expands to loopback at Pod startup. A literal loopback address in a flag or environment variable enables host networking automatically and exposes the metrics listener on port 9400 of the node.
 
 Before changing the exporter workload or its access grants, the Operator
-checks the source mapping, referenced resources, and settings that need
-Operator-managed wiring. With DCGM Exporter 4.10.0 or later, the Operator checks
-that each selected CSV ConfigMap in its namespace exists and contains the
-expected key before rollout. Legacy images retain the previous mount behavior. The selected exporter validates its YAML schema. To validate the effective file in an environment with the same
-mounts, run `dcgm-exporter config validate /etc/dcgm-exporter/operator/config/dcgm-exporter.yaml`.
+checks the YAML source and settings that affect Kubernetes resources. The
+exporter validates its YAML schema. To validate the effective file in an
+environment with the same mounts, run
+`dcgm-exporter config validate /etc/dcgm-exporter/operator/config/dcgm-exporter.yaml`.
 The command checks configuration and local files. A running exporter verifies
 GPU and network access.
 
-Legacy `config.name` still selects a ConfigMap with a `dcgm-metrics.csv` key.
-These Helm values create that ConfigMap for an older exporter.
+Legacy `config.name` selects a ConfigMap with a `dcgm-metrics.csv` key. Kubelet
+reads that ConfigMap when it mounts the CSV. These Helm values create the
+ConfigMap for an older exporter.
 
 ```yaml
 dcgmExporter:

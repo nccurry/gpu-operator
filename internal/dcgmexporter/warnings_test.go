@@ -46,7 +46,7 @@ func TestExporterWarningLog(t *testing.T) {
 		Config:                 configOptionsJSON(t, "name: counters\nserver: {listen_health: ':9999'}"),
 	}
 	resolved, err := ResolveExporterConfig(
-		t.Context(), exporterConfigReader(t, csvConfigMap("counters")),
+		t.Context(), nil,
 		"operator", currentExporterImage, spec, "", false,
 	)
 	require.NoError(t, err)

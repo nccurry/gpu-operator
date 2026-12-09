@@ -110,12 +110,6 @@ func ResolveExporterConfig(
 		return resolvedConfig, nil
 	}
 
-	if options.MetricsConfigName != "" {
-		if err := validateMetricsConfigMap(ctx, reader, namespace, options.MetricsConfigName, metricsConfigKey, true); err != nil {
-			return ResolvedConfig{}, err
-		}
-	}
-
 	if input.ref != nil {
 		input.overlay, err = readConfigOverlay(ctx, reader, namespace, input.ref)
 		if err != nil {
@@ -128,11 +122,11 @@ func ResolveExporterConfig(
 		return ResolvedConfig{}, err
 	}
 	configMapData := resolvedConfig.configMapDataSelector()
-	if usesConfigMapData(configMapData) {
-		if err := validateConfigMapData(ctx, reader, namespace, configMapData); err != nil {
+	resolvedConfig.ConfigMapData = usesConfigMapData(configMapData)
+	if resolvedConfig.ConfigMapData {
+		if err := validateConfigMapDataSelector(configMapData); err != nil {
 			return ResolvedConfig{}, err
 		}
-		resolvedConfig.ConfigMapData = true
 	}
 
 	remote := hostEngine

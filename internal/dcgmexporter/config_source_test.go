@@ -25,7 +25,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -75,68 +74,57 @@ func TestExporterConfigBoundsInput(t *testing.T) {
 	assert.ErrorContains(t, checkConfigInput([]byte(reused)), "too large or deeply nested")
 }
 
-// TestExporterConfigReadsLegacyMetricSources checks source availability before rendering.
-func TestExporterConfigReadsLegacyMetricSources(t *testing.T) {
-	binaryCSV := csvConfigMap("binary-csv")
-	binaryCSV.BinaryData = map[string][]byte{"dcgm-metrics.csv": []byte(binaryCSV.Data["dcgm-metrics.csv"])}
-	binaryCSV.Data = nil
-	api := csvConfigMap("api-data")
-	api.Data = map[string]string{"metrics": api.Data["dcgm-metrics.csv"]}
-	wrongKey := csvConfigMap("wrong-key")
-	wrongKey.Data = nil
-	wrongKey.BinaryData = map[string][]byte{"metrics": []byte("binary")}
-	reader := exporterConfigReader(t, binaryCSV, api, wrongKey)
+// TestExporterConfigPassesThroughLegacyMetrics checks that rendering can run before the CSV exists.
+func TestExporterConfigPassesThroughLegacyMetrics(t *testing.T) {
+	for _, image := range []string{"dcgm-exporter:4.9.0", currentExporterImage} {
+		t.Run(image, func(t *testing.T) {
+			reader := fake.NewClientBuilder().Build()
+			t.Run("mounted CSV", func(t *testing.T) {
+				spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "name: custom-counters")}
 
-	for name, tc := range map[string]struct {
-		csv, selector, image, want string
-	}{
-		"valid binary CSV":             {csv: "binary-csv"},
-		"invalid CSV name":             {csv: "Invalid/name", want: "valid ConfigMap name"},
-		"missing CSV":                  {csv: "missing", want: "was not found"},
-		"missing CSV key":              {csv: "wrong-key", want: "dcgm-metrics.csv"},
-		"legacy late CSV mount":        {csv: "missing", image: "dcgm-exporter:4.9.0"},
-		"own-namespace API":            {selector: "operator: api-data"},
-		"missing API map":              {selector: "operator:missing", want: "was not found"},
-		"API does not use binary data": {selector: "operator:wrong-key", want: `missing the "metrics" key`},
-		"invalid API selector":         {selector: "operator:api-data:extra", want: "valid namespace:name"},
-		"cross-namespace API":          {selector: "external-namespace:valid-config"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{}
-			if tc.csv != "" {
-				spec.Config = configOptionsJSON(t, "name: "+tc.csv)
-			}
-			if tc.selector != "" {
-				spec.Args = []string{"-m", tc.selector}
-			}
-			image := currentExporterImage
-			if tc.image != "" {
-				image = tc.image
-			}
-			resolved, err := ResolveExporterConfig(t.Context(), reader, "operator", image, spec, "", false)
-			if tc.want != "" {
-				require.ErrorContains(t, err, tc.want)
-				assert.NotContains(t, err.Error(), "Invalid/name")
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.selector != "", resolved.ConfigMapData)
+				resolved, err := ResolveExporterConfig(t.Context(), reader, "operator", image, spec, "", false)
+				require.NoError(t, err)
+
+				volume, mount := resolved.MetricsConfigVolume()
+				require.NotNil(t, volume)
+				require.NotNil(t, mount)
+				assert.Equal(t, "custom-counters", volume.ConfigMap.Name)
+				assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, volume.ConfigMap.Items)
+				assert.Equal(t, "/etc/dcgm-exporter/operator/metrics", mount.MountPath)
+			})
+
+			t.Run("API-backed CSV", func(t *testing.T) {
+				spec := &gpuv1.DCGMExporterSpec{Args: []string{"-m", "operator:custom-counters"}}
+
+				resolved, err := ResolveExporterConfig(t.Context(), reader, "operator", image, spec, "", false)
+				require.NoError(t, err)
+
+				assert.True(t, resolved.ConfigMapData)
+				assert.Equal(t, spec.Args, resolved.Args)
+			})
 		})
 	}
 }
 
-// exporterConfigReader seeds only the explicitly selected named sources used in a test.
-func exporterConfigReader(t *testing.T, objects ...client.Object) client.Reader {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
-}
-
-// csvConfigMap creates the expected key for a mounted CSV fixture.
-func csvConfigMap(name string) *corev1.ConfigMap {
-	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "operator"},
-		Data:       map[string]string{"dcgm-metrics.csv": "DCGM_FI_DEV_GPU_TEMP,gauge,GPU temperature"},
+// TestExporterConfigRejectsInvalidLegacySelectors checks the reference syntax without reading a ConfigMap.
+func TestExporterConfigRejectsInvalidLegacySelectors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec gpuv1.DCGMExporterSpec
+		want string
+	}{
+		"CSV name": {
+			spec: gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "name: Invalid/name")},
+			want: "valid ConfigMap name",
+		},
+		"API selector": {
+			spec: gpuv1.DCGMExporterSpec{Args: []string{"-m", "operator:api-data:extra"}},
+			want: "valid namespace:name",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ResolveExporterConfig(t.Context(), nil, "operator", currentExporterImage, &tc.spec, "", false)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "Invalid/name")
+		})
 	}
 }

@@ -2219,7 +2219,7 @@ func TestTransformDCGMExporter(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
 			input := tc.ds.DeepCopy()
-			controller := exporterControllerWithCSV(t, "custom-dcgm-exporter-metrics")
+			controller := newExporterTransformController(t)
 			controller.openshift = tc.openshiftVersion
 			require.NoError(t, transformDCGMExporterForTest(tc.ds.DaemonSet, tc.cpSpec, controller))
 
@@ -2356,7 +2356,7 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 		},
 	}
 
-	err := transformDCGMExporterForTest(ds.DaemonSet, spec, exporterControllerWithCSV(t, "nvidia-dcgm-exporter-config"))
+	err := transformDCGMExporterForTest(ds.DaemonSet, spec, newExporterTransformController(t))
 	require.NoError(t, err)
 
 	main := &ds.Spec.Template.Spec.Containers[0]
@@ -6223,15 +6223,10 @@ func referencedExporterConfig(name, key string) *apiextensionsv1.JSON {
 	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"configMap":{"name":%q,"key":%q}}`, name, key)}
 }
 
-// exporterControllerWithCSV supplies a custom CSV to the transformation fixtures.
-func exporterControllerWithCSV(t *testing.T, name string) ClusterPolicyController {
+// newExporterTransformController supplies the context for standalone exporter transforms.
+func newExporterTransformController(t *testing.T) ClusterPolicyController {
 	t.Helper()
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "operator"},
-		Data:       map[string]string{"dcgm-metrics.csv": "DCGM_FI_DEV_GPU_TEMP,gauge,GPU temperature"},
-	}
 	return ClusterPolicyController{
-		client:            fake.NewClientBuilder().WithObjects(configMap).Build(),
 		ctx:               t.Context(),
 		operatorNamespace: "operator",
 		runtime:           gpuv1.Containerd,

@@ -151,7 +151,7 @@ metrics:
 	}
 
 	resolved, err := ResolveExporterConfig(
-		t.Context(), exporterConfigReader(t, csvConfigMap("counters")),
+		t.Context(), nil,
 		"operator", currentExporterImage, spec, "local-dcgm:5555", false,
 	)
 	require.NoError(t, err)
@@ -383,7 +383,7 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 
 	spec.Config = configOptionsJSON(t, "name: selected-counters")
 	resolved, err = ResolveExporterConfig(
-		t.Context(), exporterConfigReader(t, csvConfigMap("selected-counters")),
+		t.Context(), nil,
 		"operator", currentExporterImage, spec, "", false,
 	)
 	require.NoError(t, err)

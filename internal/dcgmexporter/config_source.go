@@ -39,7 +39,6 @@ import (
 const (
 	configField      = "dcgmExporter.config"
 	metricsConfigKey = "dcgm-metrics.csv"
-	configMapDataKey = "metrics"
 	maxConfigDepth   = 64
 	maxConfigWork    = 1 << 20
 )
@@ -211,38 +210,12 @@ func decodeConfigObject(raw []byte) (map[string]any, error) {
 	return config, nil
 }
 
-// validateMetricsConfigMap checks the selected key before the exporter workload changes.
-func validateMetricsConfigMap(ctx context.Context, reader client.Reader, namespace, name, key string, allowBinary bool) error {
-	field := configField + ".name"
-	if !allowBinary {
-		field = configMapDataEnvName + " or --configmap-data"
-	}
-
-	configMap := &corev1.ConfigMap{}
-	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, configMap); err != nil {
-		if apierrors.IsNotFound(err) {
-			return fmt.Errorf("%s selects a metrics ConfigMap that was not found in the Operator namespace", field)
-		}
-		return fmt.Errorf("read the metrics ConfigMap selected by %s: %w", field, err)
-	}
-	_, hasData := configMap.Data[key]
-	_, hasBinary := configMap.BinaryData[key]
-	if !hasData && (!allowBinary || !hasBinary) {
-		return fmt.Errorf("%s selects a ConfigMap missing the %q key", field, key)
-	}
-	return nil
-}
-
-// validateConfigMapData checks the legacy API selector in the namespace the Operator owns.
-func validateConfigMapData(ctx context.Context, reader client.Reader, namespace, selector string) error {
+// validateConfigMapDataSelector checks the reference format. The exporter reads the CSV itself.
+func validateConfigMapDataSelector(selector string) error {
 	selectedNamespace, name, ok := strings.Cut(selector, ":")
 	selectedNamespace, name = strings.TrimSpace(selectedNamespace), strings.TrimSpace(name)
 	if !ok || len(validation.IsDNS1123Label(selectedNamespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		return fmt.Errorf("%s and --configmap-data require a valid namespace:name ConfigMap selector", configMapDataEnvName)
 	}
-	if selectedNamespace != namespace {
-		// A user may have granted access outside the Operator namespace.
-		return nil
-	}
-	return validateMetricsConfigMap(ctx, reader, namespace, name, configMapDataKey, false)
+	return nil
 }
