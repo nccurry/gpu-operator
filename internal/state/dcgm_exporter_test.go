@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,7 +36,6 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 
@@ -233,23 +233,16 @@ func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, 
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, resourcev1.AddToScheme,
-		nvidiav1alpha1.AddToScheme, promv1.AddToScheme,
+		nvidiav1alpha1.AddToScheme, promv1.AddToScheme, apiextensionsv1.AddToScheme,
 	} {
 		require.NoError(t, add(scheme))
 	}
 	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD))
-	if !serviceMonitorCRD {
-		// The fake client answers NotFound for a kind the cluster doesn't serve; a real
-		// client answers with a no-match error.
-		builder = builder.WithInterceptorFuncs(interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*promv1.ServiceMonitor); ok {
-					return &meta.NoKindMatchError{GroupKind: serviceMonitorGVK.GroupKind()}
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
+	if serviceMonitorCRD {
+		builder = builder.WithObjects(&apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: serviceMonitorCRDName},
 		})
 	}
 	k8sClient := builder.Build()
@@ -278,13 +271,11 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 
 	s, k8sClient := newTestDCGMExporterSyncState(t, true)
 
-	monitorConfig := &nvidiav1.DCGMExporterServiceMonitorConfig{}
-	monitorConfig.Enabled = new(true)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		Repository:     "nvcr.io/nvidia/k8s",
 		Image:          "dcgm-exporter",
 		Version:        "4.9.0",
-		ServiceMonitor: monitorConfig,
+		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
 	})
 	cr.UID = "exporter-owner"
 	ctx := t.Context()
@@ -304,7 +295,8 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &promv1.ServiceMonitor{})))
 	require.NoError(t, k8sClient.Get(ctx, key, &appsv1.DaemonSet{}))
 
-	// A manually managed monitor with the same name is left alone on later reconciles.
+	// A manually managed monitor with the same name is left alone on later reconciles,
+	// even when it carries the state label: only the controller reference makes it ours.
 	manual := &promv1.ServiceMonitor{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: namespace,

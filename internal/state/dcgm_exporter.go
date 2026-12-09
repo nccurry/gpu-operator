@@ -22,8 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,6 +48,7 @@ const (
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 	dcgmExporterServiceMonitorName    = "nvidia-dcgm-exporter-dra"
+	serviceMonitorCRDName             = "servicemonitors.monitoring.coreos.com"
 )
 
 var serviceMonitorGVK = schema.GroupVersionKind{
@@ -60,6 +60,8 @@ var serviceMonitorGVK = schema.GroupVersionKind{
 type dcgmExporterState struct {
 	*configurableState
 }
+
+var _ State = (*dcgmExporterState)(nil)
 
 func NewStateDCGMExporter(
 	k8sClient client.Client,
@@ -107,28 +109,30 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 	return syncState, nil
 }
 
-// deleteOwnedServiceMonitor preserves monitors supplied by another owner.
+// deleteOwnedServiceMonitor deletes the exporter ServiceMonitor when this GPUCluster
+// controls it, and leaves one created by anyone else.
 func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
+	// The cache watches this CRD by name. Asking for an unserved kind instead would repeat
+	// API discovery on every reconcile of a cluster without the Prometheus Operator.
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := s.client.Get(ctx, client.ObjectKey{Name: serviceMonitorCRDName}, crd); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+
 	monitor := &unstructured.Unstructured{}
 	monitor.SetGroupVersionKind(serviceMonitorGVK)
 	monitor.SetNamespace(s.namespace)
 	monitor.SetName(dcgmExporterServiceMonitorName)
-	err := s.getObj(ctx, monitor)
-	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-		return nil
+	if err := s.getObj(ctx, monitor); err != nil {
+		return client.IgnoreNotFound(err)
 	}
-	if err != nil {
-		return err
-	}
-	if !metav1.IsControlledBy(monitor, owner) || monitor.GetDeletionTimestamp() != nil {
+	if !metav1.IsControlledBy(monitor, owner) {
 		return nil
 	}
 
 	log.FromContext(ctx).V(consts.LogLevelInfo).Info("Deleting disabled ServiceMonitor",
 		"Namespace", monitor.GetNamespace(), "Name", monitor.GetName())
-	// Ownership can change between the lookup and delete.
-	err = s.client.Delete(ctx, monitor, client.Preconditions{ResourceVersion: new(monitor.GetResourceVersion())})
-	return client.IgnoreNotFound(err)
+	return client.IgnoreNotFound(s.client.Delete(ctx, monitor))
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
@@ -162,8 +166,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	serviceMonitorEnabled := spec.ServiceMonitor != nil &&
-		spec.ServiceMonitor.Enabled != nil && *spec.ServiceMonitor.Enabled
+	serviceMonitorEnabled := spec.ServiceMonitor != nil && spec.ServiceMonitor.IsEnabled()
 	if serviceMonitorEnabled && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
