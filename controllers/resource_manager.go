@@ -112,15 +112,9 @@ func manifestKind(manifest []byte) (string, error) {
 	return typeMeta.Kind, nil
 }
 
-// resourceControl keeps the manifest order and lets a state choose how to apply a resource.
-type resourceControl struct {
-	kind string
-	run  controlFunc
-}
-
-func addResourcesControls(n *ClusterPolicyController, path string) (Resources, []resourceControl) {
+func addResourcesControls(n *ClusterPolicyController, path string) (Resources, controlFunc) {
 	res := Resources{}
-	var controls []resourceControl
+	ctrl := controlFunc{}
 
 	n.logger.Info("Getting assets from: ", "path:", path)
 	manifests := getAssetsFrom(n, path, n.openshift)
@@ -134,28 +128,27 @@ func addResourcesControls(n *ClusterPolicyController, path string) (Resources, [
 
 		n.logger.V(1).Info("Looking for ", "Kind", kind, "in path:", path)
 
-		var control controlFunc
 		switch kind {
 		case "ServiceAccount":
 			_, _, err := s.Decode(m, nil, &res.ServiceAccount)
 			panicIfError(err)
-			control = ServiceAccount
+			ctrl = append(ctrl, ServiceAccount)
 		case "Role":
 			_, _, err := s.Decode(m, nil, &res.Role)
 			panicIfError(err)
-			control = Role
+			ctrl = append(ctrl, Role)
 		case "RoleBinding":
 			_, _, err := s.Decode(m, nil, &res.RoleBinding)
 			panicIfError(err)
-			control = RoleBinding
+			ctrl = append(ctrl, RoleBinding)
 		case "ClusterRole":
 			_, _, err := s.Decode(m, nil, &res.ClusterRole)
 			panicIfError(err)
-			control = ClusterRole
+			ctrl = append(ctrl, ClusterRole)
 		case "ClusterRoleBinding":
 			_, _, err := s.Decode(m, nil, &res.ClusterRoleBinding)
 			panicIfError(err)
-			control = ClusterRoleBinding
+			ctrl = append(ctrl, ClusterRoleBinding)
 		case "ConfigMap":
 			cm := corev1.ConfigMap{}
 			_, _, err := s.Decode(m, nil, &cm)
@@ -163,28 +156,28 @@ func addResourcesControls(n *ClusterPolicyController, path string) (Resources, [
 			res.ConfigMaps = append(res.ConfigMaps, cm)
 			// only add the ctrl function when the first ConfigMap is added for this component
 			if len(res.ConfigMaps) == 1 {
-				control = ConfigMaps
+				ctrl = append(ctrl, ConfigMaps)
 			}
 		case "DaemonSet":
 			_, _, err := s.Decode(m, nil, &res.DaemonSet)
 			panicIfError(err)
-			control = DaemonSet
+			ctrl = append(ctrl, DaemonSet)
 		case "Deployment":
 			_, _, err := s.Decode(m, nil, &res.Deployment)
 			panicIfError(err)
-			control = Deployment
+			ctrl = append(ctrl, Deployment)
 		case "Service":
 			_, _, err := s.Decode(m, nil, &res.Service)
 			panicIfError(err)
-			control = Service
+			ctrl = append(ctrl, Service)
 		case "ServiceMonitor":
 			_, _, err := s.Decode(m, nil, &res.ServiceMonitor)
 			panicIfError(err)
-			control = ServiceMonitor
+			ctrl = append(ctrl, ServiceMonitor)
 		case "SecurityContextConstraints":
 			_, _, err := s.Decode(m, nil, &res.SecurityContextConstraints)
 			panicIfError(err)
-			control = SecurityContextConstraints
+			ctrl = append(ctrl, SecurityContextConstraints)
 		case "RuntimeClass":
 			rt := nodev1.RuntimeClass{}
 			_, _, err := s.Decode(m, nil, &rt)
@@ -192,21 +185,19 @@ func addResourcesControls(n *ClusterPolicyController, path string) (Resources, [
 			res.RuntimeClasses = append(res.RuntimeClasses, rt)
 			// only add the ctrl function when the first RuntimeClass is added
 			if len(res.RuntimeClasses) == 1 {
-				control = RuntimeClasses
+				ctrl = append(ctrl, RuntimeClasses)
 			}
 		case "PrometheusRule":
 			_, _, err := s.Decode(m, nil, &res.PrometheusRule)
 			panicIfError(err)
-			control = PrometheusRule
+			ctrl = append(ctrl, PrometheusRule)
 		default:
 			n.logger.Info("Unknown Resource", "Manifest", m, "Kind", kind)
 		}
-		if control != nil {
-			controls = append(controls, resourceControl{kind: kind, run: control})
-		}
+
 	}
 
-	return res, controls
+	return res, ctrl
 }
 
 func panicIfError(err error) {

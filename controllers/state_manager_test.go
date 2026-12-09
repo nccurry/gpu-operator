@@ -182,7 +182,7 @@ func TestStep(t *testing.T) {
 		{
 			name: "normal state advances on success",
 			controller: ClusterPolicyController{
-				controls:   []controlFunc{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.Ready, nil }},
+				controls:   []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.Ready, nil }}},
 				stateNames: []string{"test-state"},
 			},
 			expectedStatus: gpuv1.Ready,
@@ -191,7 +191,7 @@ func TestStep(t *testing.T) {
 		{
 			name: "normal state does not advance on error",
 			controller: ClusterPolicyController{
-				controls:   []controlFunc{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.NotReady, expectedErr }},
+				controls:   []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.NotReady, expectedErr }}},
 				stateNames: []string{"test-state"},
 			},
 			expectedStatus: gpuv1.NotReady,

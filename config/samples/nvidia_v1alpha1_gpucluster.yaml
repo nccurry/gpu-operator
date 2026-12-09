@@ -51,12 +51,12 @@ spec:
     resources: {}
     hostPID: false
     hostNetwork: false
-    # GPU Operator accepts exporter YAML in config with DCGM Exporter 4.10.0 or later.
-    # config:
-    #   observability:
-    #     logs:
-    #       format: json
-    #       level: debug
+    # Enable Kubernetes pod labels / pod UID as Prometheus label dimensions on exported metrics.
+    # NOTE: both require the controller to grant dcgm-exporter cluster-level read access to pods.
+    enablePodLabels: false
+    enablePodUID: false
+    # Regex allowlist filtering which pod labels are included as metric dimensions (empty = all).
+    podLabelAllowlistRegex: []
     service:
       internalTrafficPolicy: Cluster
     serviceMonitor:

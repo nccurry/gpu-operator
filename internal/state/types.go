@@ -17,7 +17,6 @@
 package state
 
 import (
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -98,29 +97,26 @@ type dcgmExporterRenderData struct {
 	// on vanilla Kubernetes.
 	OpenshiftVersion string
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
-	ResourceClaimAPIVersion string
-
-	Args              []string
-	Env               []nvidiav1.EnvVar
-	ConfigVolume      *corev1.Volume
-	ConfigVolumeMount *corev1.VolumeMount
-	PodAnnotations    map[string]string
-
+	ResourceClaimAPIVersion      string
+	RemoteHostEngine             string
+	Collectors                   string
 	HPCJobMappingDir             string
+	PodLabelAllowlistRegex       string
+	EnablePodLabels              bool
+	EnablePodUID                 bool
 	HostPID                      bool
 	HostNetwork                  bool
-	MetricsConfigVolume          *corev1.Volume
-	MetricsConfigMount           *corev1.VolumeMount
-	ContainerDefaults            *corev1.Container
+	MetricsConfigName            string
+	MetricsConfigMountDirectory  string
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
-}
 
-// MarshalLog keeps user-supplied YAML, arguments, and environment values out of debug logs.
-func (d *dcgmExporterRenderData) MarshalLog() any {
-	return "exporter render data omitted"
+	// GeneratedConfig is the v2 exporter config. It is empty for exporters before 4.10,
+	// which take their settings from env vars.
+	GeneratedConfig     string
+	GeneratedConfigHash string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It

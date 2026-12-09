@@ -45,12 +45,9 @@ spec:
 
   dcgmExporter:
     enabled: true
-    # GPU Operator accepts exporter YAML in config with DCGM Exporter 4.10.0 or later.
-    # config:
-    #   observability:
-    #     logs:
-    #       format: json
-    #       level: debug
+    # configmap name for custom dcgm metrics
+    config:
+      name: ""
 
   gds:
     enabled: false

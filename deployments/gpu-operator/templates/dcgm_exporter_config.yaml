@@ -1,14 +1,14 @@
-{{- $config := .Values.dcgmExporter.config | default dict }}
-{{- if and $config.create $config.data }}
-{{- include "gpu-operator.validate-exporter-csv-name" $config }}
+{{- if .Values.dcgmExporter.config }}
+{{- if and (.Values.dcgmExporter.config.create) (not (empty .Values.dcgmExporter.config.data)) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ required "dcgmExporter.config.name is required when creating the CSV ConfigMap" $config.name | quote }}
+  name: {{ .Values.dcgmExporter.config.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "gpu-operator.labels" . | nindent 4 }}
 data:
   dcgm-metrics.csv: |
-{{- $config.data | nindent 4 }}
+{{- .Values.dcgmExporter.config.data | nindent 4 }}
+{{- end }}
 {{- end }}

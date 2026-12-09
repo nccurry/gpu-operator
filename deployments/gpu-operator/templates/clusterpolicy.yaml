@@ -561,8 +561,9 @@ spec:
     {{- if .Values.dcgmExporter.args }}
     args: {{ toYaml .Values.dcgmExporter.args | nindent 6 }}
     {{- end }}
-    {{- with (include "gpu-operator.dcgmExporterConfig" .Values.dcgmExporter) }}
-    {{- . | nindent 4 }}
+    {{- if and (.Values.dcgmExporter.config) (.Values.dcgmExporter.config.name) }}
+    config:
+      name: {{ .Values.dcgmExporter.config.name }}
     {{- end }}
     {{- if .Values.dcgmExporter.serviceMonitor }}
     serviceMonitor: {{ toYaml .Values.dcgmExporter.serviceMonitor | nindent 6 }}
@@ -578,6 +579,15 @@ spec:
     {{- end }}
     {{- if .Values.dcgmExporter.hpcJobMapping }}
     hpcJobMapping: {{ toYaml .Values.dcgmExporter.hpcJobMapping | nindent 6 }}
+    {{- end }}
+    {{- if .Values.dcgmExporter.enablePodLabels }}
+    enablePodLabels: {{ .Values.dcgmExporter.enablePodLabels }}
+    {{- end }}
+    {{- if .Values.dcgmExporter.enablePodUID }}
+    enablePodUID: {{ .Values.dcgmExporter.enablePodUID }}
+    {{- end }}
+    {{- if .Values.dcgmExporter.podLabelAllowlistRegex }}
+    podLabelAllowlistRegex: {{ toYaml .Values.dcgmExporter.podLabelAllowlistRegex | nindent 6 }}
     {{- end }}
   gfd:
     enabled: {{ .Values.gfd.enabled }}

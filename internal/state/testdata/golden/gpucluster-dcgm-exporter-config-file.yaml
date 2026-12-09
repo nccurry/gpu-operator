@@ -3,9 +3,7 @@ kind: ServiceAccount
 metadata:
   name: nvidia-dcgm-exporter-dra
   namespace: test-operator
-
 ---
-
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -27,9 +25,7 @@ rules:
   verbs:
   - get
   - list
-
 ---
-
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -53,9 +49,7 @@ rules:
   - get
   - list
   - watch
-
 ---
-
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -69,9 +63,7 @@ subjects:
 - kind: ServiceAccount
   name: nvidia-dcgm-exporter-dra
   namespace: test-operator
-
 ---
-
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -86,9 +78,7 @@ subjects:
 - kind: ServiceAccount
   name: nvidia-dcgm-exporter-dra
   namespace: test-operator
-
 ---
-
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
@@ -103,9 +93,7 @@ spec:
           allocationMode: All
           deviceClassName: gpu.nvidia.com
         name: admin-gpus
-
 ---
-
 apiVersion: v1
 kind: Service
 metadata:
@@ -125,9 +113,46 @@ spec:
   selector:
     app: nvidia-dcgm-exporter-dra
   type: ClusterIP
-
 ---
-
+apiVersion: v1
+data:
+  dcgm-exporter.yaml: |
+    metrics:
+    - enrichment:
+        container: false
+        dra: auto
+        hpc_jobs: false
+        kubernetes: auto
+      every: 30s
+      file: /etc/dcgm-exporter/default-counters.csv
+      name: default
+    outputs:
+      prometheus:
+        listen: :9400
+        schema: dcgm/v1
+        type: prometheus
+    server:
+      listen_health: :9401
+    sources:
+      dcgm:
+        hostengine: nvidia-dcgm-dra:5555
+      dra:
+        mode: kubernetes
+      kubernetes:
+        pod_labels:
+          allow:
+          - .*
+          enabled: true
+        pod_uid: false
+    version: 2
+kind: ConfigMap
+metadata:
+  labels:
+    app: nvidia-dcgm-exporter-dra
+    app.kubernetes.io/component: nvidia-dcgm-exporter
+  name: nvidia-dcgm-exporter-generated-config
+  namespace: test-operator
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -143,29 +168,7 @@ spec:
   template:
     metadata:
       annotations:
-        nvidia.com/dcgm-exporter-config: |
-          metrics:
-          - enrichment:
-              container: false
-              dra: auto
-              hpc_jobs: false
-              kubernetes: auto
-            every: 30s
-            file: /etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv
-            name: default
-          outputs:
-            prometheus:
-              listen: :9400
-              schema: dcgm/v1
-              type: prometheus
-          server:
-            listen_health: :9401
-          sources:
-            dra:
-              mode: kubernetes
-            kubernetes:
-              pod_resources_socket: /var/lib/kubelet/pod-resources/kubelet.sock
-          version: 2
+        nvidia.com/dcgm-exporter-config-hash: 7ac1493d403acfc0a694236d688207ec2e6339cb957702053d321c5fdae16694
       labels:
         app: nvidia-dcgm-exporter-dra
         app.kubernetes.io/component: nvidia-dcgm-exporter
@@ -207,14 +210,11 @@ spec:
             port: health
           periodSeconds: 5
         volumeMounts:
-        - mountPath: /etc/dcgm-exporter/operator/config
-          name: dcgm-exporter-config
-          readOnly: true
         - mountPath: /var/lib/kubelet/pod-resources
           name: pod-gpu-resources
           readOnly: true
-        - mountPath: /etc/dcgm-exporter/operator/metrics
-          name: metrics-config
+        - mountPath: /etc/dcgm-exporter/operator/config
+          name: generated-config
           readOnly: true
       nodeSelector:
         nvidia.com/gpu.deploy.dcgm-exporter-dra: "true"
@@ -228,21 +228,12 @@ spec:
         key: nvidia.com/gpu
         operator: Exists
       volumes:
-      - downwardAPI:
-          items:
-          - fieldRef:
-              fieldPath: metadata.annotations['nvidia.com/dcgm-exporter-config']
-            path: dcgm-exporter.yaml
-        name: dcgm-exporter-config
       - hostPath:
           path: /var/lib/kubelet/pod-resources
         name: pod-gpu-resources
       - configMap:
-          items:
-          - key: dcgm-metrics.csv
-            path: dcgm-metrics.csv
-          name: custom-dcgm-exporter-metrics
-        name: metrics-config
+          name: nvidia-dcgm-exporter-generated-config
+        name: generated-config
   updateStrategy:
     type: RollingUpdate
 ---

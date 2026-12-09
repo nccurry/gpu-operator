@@ -564,19 +564,22 @@ spec:
                       type: string
                     type: array
                   config:
-                    description: |-
-                      Config contains inline DCGM Exporter options.
-                      The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
+                    description: 'Optional: Custom metrics configuration for NVIDIA
+                      DCGM Exporter'
+                    properties:
+                      name:
+                        description: ConfigMap name with file dcgm-metrics.csv for
+                          metrics to be collected by NVIDIA DCGM Exporter
+                        type: string
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   enablePodLabels:
                     description: |-
-                      This setting is deprecated. Use config.sources.kubernetes.pod_labels.enabled.
+                      Enable Kubernetes pod labels as Prometheus label dimensions in DCGM exporter metrics.
                       (Requires cluster-level read access to pods.)
                     type: boolean
                   enablePodUID:
                     description: |-
-                      This setting is deprecated. Use config.sources.kubernetes.pod_uid.
+                      Enable Kubernetes pod UID as a Prometheus label dimension in DCGM exporter metrics.
                       (Requires cluster-level read access to pods.)
                     type: boolean
                   enabled:
@@ -634,7 +637,7 @@ spec:
                     type: array
                   podLabelAllowlistRegex:
                     description: |-
-                      This setting is deprecated. Use config.sources.kubernetes.pod_labels.allow.
+                      Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
                       Empty means all pod labels are included.
                     items:
                       type: string

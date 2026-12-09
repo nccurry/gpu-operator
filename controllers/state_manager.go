@@ -228,40 +228,12 @@ type ClusterPolicyController struct {
 }
 
 func addState(n *ClusterPolicyController, path string) {
-	resources, controls := addResourcesControls(n, path)
-	n.registerState(path, resources, func(n ClusterPolicyController) (gpuv1.State, error) {
-		return reconcileResources(n, controls, nil)
-	})
-}
+	// TODO check for path
+	res, ctrl := addResourcesControls(n, path)
 
-// registerState keeps the state callback, assets, and name at the same index.
-func (n *ClusterPolicyController) registerState(path string, resources Resources, reconcile controlFunc) {
-	n.controls = append(n.controls, reconcile)
-	n.resources = append(n.resources, resources)
+	n.controls = append(n.controls, ctrl)
+	n.resources = append(n.resources, res)
 	n.stateNames = append(n.stateNames, filepath.Base(path))
-}
-
-// reconcileResources applies controls in manifest order and tracks whether all are ready.
-func reconcileResources(
-	n ClusterPolicyController,
-	controls []resourceControl,
-	overrides map[string]controlFunc,
-) (gpuv1.State, error) {
-	result := gpuv1.Ready
-	for _, control := range controls {
-		run := control.run
-		if override := overrides[control.kind]; override != nil {
-			run = override
-		}
-		state, err := run(n)
-		if err != nil {
-			return state, err
-		}
-		if state != gpuv1.Ready {
-			result = state
-		}
-	}
-	return result, nil
 }
 
 // OpenshiftVersion fetches OCP version
@@ -838,7 +810,7 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 		addState(n, "/opt/gpu-operator/state-device-plugin")
 		addState(n, "/opt/gpu-operator/state-mps-control-daemon")
 		addState(n, "/opt/gpu-operator/state-dcgm")
-		addDCGMExporterState(n, "/opt/gpu-operator/state-dcgm-exporter")
+		addState(n, "/opt/gpu-operator/state-dcgm-exporter")
 		addState(n, "/opt/gpu-operator/gpu-feature-discovery")
 		addState(n, "/opt/gpu-operator/state-mig-manager")
 		addState(n, "/opt/gpu-operator/state-node-status-exporter")
@@ -979,6 +951,8 @@ func (n *ClusterPolicyController) initOCPParams() error {
 }
 
 func (n *ClusterPolicyController) step() (gpuv1.State, error) {
+	result := gpuv1.Ready
+
 	// Skip driver daemonset states if NVIDIADriver CRD is enabled
 	// TODO:
 	//   - Properly clean up any k8s object associated with 'state-driver'
@@ -999,11 +973,21 @@ func (n *ClusterPolicyController) step() (gpuv1.State, error) {
 		return gpuv1.Disabled, nil
 	}
 
-	result, err := n.controls[n.idx](*n)
-	if err != nil {
-		return result, err
+	for _, fs := range n.controls[n.idx] {
+		stat, err := fs(*n)
+		if err != nil {
+			return stat, err
+		}
+		// successfully deployed resource, now check if its ready
+		if stat != gpuv1.Ready {
+			// mark overall status of this component as not-ready and continue with other resources, while this becomes ready
+			result = stat
+		}
 	}
+
+	// move to next state
 	n.idx++
+
 	return result, nil
 }
 

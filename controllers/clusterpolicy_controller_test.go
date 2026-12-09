@@ -398,10 +398,10 @@ func TestClusterPolicyReconcileDriverUpgradeFailureCases(t *testing.T) {
 		r, _, metrics := newClusterPolicyUpgradeTestReconciler(t, cp,
 			nodeWithLabels("failed", map[string]string{gpuconsts.NVIDIADriverOwnerLabel: "driver-a", upgradeStateLabel: upgrade.UpgradeStateFailed}),
 		)
-		clusterPolicyCtrl.controls = []controlFunc{func(ClusterPolicyController) (gpuv1.State, error) {
+		clusterPolicyCtrl.controls = []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) {
 			calls++
 			return gpuv1.Ready, nil
-		}}
+		}}}
 
 		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		require.NoError(t, err)
@@ -476,7 +476,7 @@ func newClusterPolicyUpgradeTestReconciler(t *testing.T, cp *gpuv1.ClusterPolicy
 	metrics := newClusterPolicyUpgradeTestMetrics()
 	previousController := clusterPolicyCtrl
 	clusterPolicyCtrl = ClusterPolicyController{
-		controls:        []controlFunc{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.Ready, nil }},
+		controls:        []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.Ready, nil }}},
 		stateNames:      []string{"test"},
 		operatorMetrics: metrics,
 	}

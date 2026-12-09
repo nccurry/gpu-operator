@@ -18,8 +18,9 @@ package state
 
 import (
 	"context"
-	"maps"
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -29,6 +30,7 @@ import (
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
+	"github.com/NVIDIA/gpu-operator/internal/image"
 )
 
 const (
@@ -40,7 +42,10 @@ const (
 	// hostengine Service (manifests/state-dcgm/0600_service.yaml).
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
+	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
+	dcgmExporterCustomCollectorsKey   = "dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
+	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 )
 
 func NewStateDCGMExporter(
@@ -54,8 +59,7 @@ func NewStateDCGMExporter(
 	if err != nil {
 		return nil, err
 	}
-	warnings := &dcgmexporter.WarningLog{}
-	return &configurableState{
+	return &dcgmExporterState{configurableState: &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
 			return cr.Spec.DCGMExporter != nil && cr.Spec.DCGMExporter.IsEnabled()
@@ -64,30 +68,81 @@ func NewStateDCGMExporter(
 			spec := cr.Spec.DCGMExporter
 			return spec.Repository, spec.Image, spec.Version
 		},
-		imageEnvName: dcgmExporterImageEnvName,
-		buildRenderData: func(
-			ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster,
-			imagePath, apiVersion, openshiftVersion string,
-		) (any, error) {
-			return buildDCGMExporterRenderData(ctx, s, cr, imagePath, apiVersion, openshiftVersion, warnings)
-		},
-	}, nil
+		imageEnvName:    dcgmExporterImageEnvName,
+		buildRenderData: buildDCGMExporterRenderData,
+	}}, nil
 }
 
-// buildDCGMExporterRenderData resolves exporter settings and supplies the values its manifests need.
-func buildDCGMExporterRenderData(
-	ctx context.Context,
-	s *configurableState,
-	cr *nvidiav1alpha1.GPUCluster,
-	imagePath, apiVersion, openshiftVersion string,
-	warnings *dcgmexporter.WarningLog,
-) (any, error) {
+// dcgmExporterState adds the ownership checks for the generated config ConfigMap.
+// configurableState updates objects by name and never deletes one that stops being
+// rendered, and the ConfigMap name may belong to a user.
+type dcgmExporterState struct {
+	*configurableState
+}
+
+// Sync refuses to overwrite a generated config ConfigMap that this GPUCluster does not
+// control, and deletes an owned one that is no longer needed.
+func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
+	cr, ok := customResource.(*nvidiav1alpha1.GPUCluster)
+	if !ok {
+		return SyncStateError, fmt.Errorf("GPUCluster CR not provided as input to Sync()")
+	}
+
+	usesConfigFile := false
+	if s.isEnabled(cr) {
+		repository, img, version := s.imageOverride(cr)
+		imagePath, err := image.ImagePath(repository, img, version, s.imageEnvName)
+		if err != nil {
+			return SyncStateNotReady, fmt.Errorf("failed to construct %s image path: %w", s.name, err)
+		}
+		usesConfigFile = !dcgmexporter.IsLegacyImage(imagePath)
+	}
+
+	if usesConfigFile {
+		if err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr); err != nil {
+			return SyncStateNotReady, err
+		}
+	} else if err := dcgmexporter.DeleteOwnedConfigMap(ctx, s.client, s.namespace, cr); err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to delete the generated dcgm-exporter config: %w", err)
+	}
+
+	return s.configurableState.Sync(ctx, cr, infoCatalog)
+}
+
+func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
+	}
+
+	// Use the image's default CSV unless the user selects a custom ConfigMap.
+	collectors := dcgmExporterDefaultCollectors
+	metricsConfigName := ""
+	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
+		metricsConfigName = spec.MetricsConfig.Name
+		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
+
+		// Keep existing values working after the custom CSV moved to its own directory.
+		// Work on a copy so the cached CR is not changed.
+		spec = spec.DeepCopy()
+		for i, env := range spec.Env {
+			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
+				spec.Env[i].Value = collectors
+				log.FromContext(ctx).V(consts.LogLevelInfo).Info(
+					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", collectors)
+			}
+		}
+	}
+
+	hpcJobMappingDir := ""
+	if spec.IsHPCJobMappingEnabled() {
+		hpcJobMappingDir = spec.GetHPCJobMappingDirectory()
+		if hpcJobMappingDir == "" {
+			hpcJobMappingDir = dcgmExporterDefaultJobMappingDir
+		}
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
@@ -97,28 +152,13 @@ func buildDCGMExporterRenderData(
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	renderServiceMonitor := spec.ServiceMonitor != nil && spec.ServiceMonitor.IsEnabled()
-	if renderServiceMonitor && !serviceMonitorCRDServed(s.client) {
+	serviceMonitorEnabled := spec.ServiceMonitor != nil &&
+		spec.ServiceMonitor.Enabled != nil && *spec.ServiceMonitor.Enabled
+	if serviceMonitorEnabled && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
-		renderServiceMonitor = false
+		serviceMonitorEnabled = false
 	}
-
-	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
-	if err != nil {
-		return nil, err
-	}
-
-	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
-	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
-	maps.Copy(podAnnotations, spec.Annotations)
-	if resolvedConfig.ConfigVolume != nil {
-		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolvedConfig.ConfigYAML); err != nil {
-			return nil, err
-		}
-	}
-
-	warnings.Log(log.FromContext(ctx), cr, resolvedConfig.Warnings)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -131,34 +171,44 @@ func buildDCGMExporterRenderData(
 		}
 	}
 
+	// Exporters from 4.10 read the settings from the generated config instead of env vars.
+	generatedConfig, generatedConfigHash := "", ""
+	if !dcgmexporter.IsLegacyImage(imagePath) {
+		data, err := dcgmexporter.RenderConfig(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
+		if err != nil {
+			return nil, err
+		}
+		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
+	}
+
 	daemonsets := cr.Spec.Daemonsets
-	metricsVolume, metricsMount := resolvedConfig.MetricsConfigVolume()
-	renderData := &dcgmExporterRenderData{
+	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
-		Env:                          resolvedConfig.Env,
-		Args:                         resolvedConfig.Args,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		ConfigVolume:                 resolvedConfig.ConfigVolume,
-		ConfigVolumeMount:            resolvedConfig.ConfigVolumeMount,
-		PodAnnotations:               podAnnotations,
-		HPCJobMappingDir:             resolvedConfig.HPCJobMappingDir,
+		RemoteHostEngine:             remoteHostEngine,
+		Collectors:                   collectors,
+		HPCJobMappingDir:             hpcJobMappingDir,
+		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
+		EnablePodLabels:              spec.IsPodLabelsEnabled(),
+		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  resolvedConfig.HostNetwork,
-		MetricsConfigVolume:          metricsVolume,
-		MetricsConfigMount:           metricsMount,
-		ContainerDefaults:            &resolvedConfig.ContainerDefaults,
-		ServiceMonitorEnabled:        renderServiceMonitor,
+		HostNetwork:                  spec.IsHostNetworkEnabled(),
+		MetricsConfigName:            metricsConfigName,
+		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
+		GeneratedConfig:              generatedConfig,
+		GeneratedConfigHash:          generatedConfigHash,
+		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
-	}
-	return renderData, nil
+	}, nil
 }
 
-// serviceMonitorCRDServed checks whether the cluster exposes the Prometheus Operator API.
+// serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
+// ServiceMonitor kind (i.e. the Prometheus Operator CRDs are installed).
 func serviceMonitorCRDServed(k8sClient client.Client) bool {
 	_, err := k8sClient.RESTMapper().RESTMapping(
 		schema.GroupKind{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}, "v1")
