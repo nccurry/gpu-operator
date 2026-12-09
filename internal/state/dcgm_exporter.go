@@ -96,6 +96,12 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 			return SyncStateNotReady, fmt.Errorf("failed to construct %s image path: %w", s.name, err)
 		}
 		usesConfigFile = !dcgmexporter.IsLegacyImage(imagePath)
+		if !usesConfigFile {
+			// Fail before any change, so a running exporter keeps its config.
+			if err := dcgmexporter.CheckLegacyImageConfig(cr.Spec.DCGMExporter); err != nil {
+				return SyncStateNotReady, err
+			}
+		}
 	}
 
 	if usesConfigFile {
@@ -173,8 +179,11 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
 	generatedConfig, generatedConfigHash := "", ""
+	hostNetwork := spec.IsHostNetworkEnabled()
 	if !dcgmexporter.IsLegacyImage(imagePath) {
-		data, err := dcgmexporter.RenderConfig(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
+		// The exporter reaches a DCGM on the node's localhost only on the node network.
+		hostNetwork = hostNetwork || dcgmexporter.HostEngineIsLoopback(spec)
+		data, err := dcgmexporter.RenderConfig(spec, remoteHostEngine, hostNetwork, true)
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +204,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		EnablePodLabels:              spec.IsPodLabelsEnabled(),
 		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  spec.IsHostNetworkEnabled(),
+		HostNetwork:                  hostNetwork,
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		GeneratedConfig:              generatedConfig,

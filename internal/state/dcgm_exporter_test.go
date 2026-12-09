@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -385,12 +386,15 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 	tests := map[string]struct {
 		version     string
 		hostNetwork bool
-		wantLegacy  bool
+		// loopbackHostEngine points exporterConfig at a DCGM on the node's localhost.
+		loopbackHostEngine bool
+		wantLegacy         bool
 	}{
 		"4.9":                      {version: "4.9.0", wantLegacy: true},
 		"4.9 on the host network":  {version: "4.9.0", hostNetwork: true, wantLegacy: true},
 		"4.10":                     {version: "4.10.0"},
 		"4.10 on the host network": {version: "4.10.0", hostNetwork: true},
+		"4.10 on the host network for a loopback host engine in exporterConfig": {version: "4.10.0", loopbackHostEngine: true},
 	}
 
 	for name, test := range tests {
@@ -406,12 +410,16 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				Env:             []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
 			})
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
+			if test.loopbackHostEngine {
+				cr.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"dcgm":{"hostengine":"localhost:5555"}}}`)}
+			}
 
 			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 			require.NoError(t, err)
 			ds := findDaemonSet(t, objs)
 			container := ds.Spec.Template.Spec.Containers[0]
-			require.Equal(t, test.hostNetwork, ds.Spec.Template.Spec.HostNetwork)
+			hostNetwork := test.hostNetwork || test.loopbackHostEngine
+			require.Equal(t, hostNetwork, ds.Spec.Template.Spec.HostNetwork)
 			env := map[string]string{}
 			for _, e := range container.Env {
 				env[e.Name] = e.Value
@@ -442,7 +450,7 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			require.Equal(t, dcgmexporter.ConfigMapName, configMap.GetName())
 			data, _, err := unstructured.NestedString(configMap.Object, "data", dcgmexporter.ConfigFileName)
 			require.NoError(t, err)
-			expected, err := dcgmexporter.RenderConfig(cr.Spec.DCGMExporter, "nvidia-dcgm-dra:5555", test.hostNetwork, true)
+			expected, err := dcgmexporter.RenderConfig(cr.Spec.DCGMExporter, "nvidia-dcgm-dra:5555", hostNetwork, true)
 			require.NoError(t, err)
 			require.Equal(t, string(expected), data)
 			require.Equal(t, dcgmexporter.ConfigHash(expected), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
@@ -462,7 +470,7 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				{Name: "health", ContainerPort: 9401},
 			}, container.Ports)
 			host := ""
-			if test.hostNetwork {
+			if hostNetwork {
 				host = "127.0.0.1"
 			}
 			healthGet := func(path string) corev1.ProbeHandler {
@@ -483,11 +491,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 	key := client.ObjectKey{Namespace: namespace, Name: dcgmexporter.ConfigMapName}
 
 	tests := map[string]struct {
-		disabled bool
-		version  string
-		owned    bool
-		existing bool
-		wantErr  string
+		disabled       bool
+		version        string
+		exporterConfig string
+		owned          bool
+		existing       bool
+		wantErr        string
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
 		want string
 	}{
@@ -496,6 +505,10 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		"4.10 refuses a user ConfigMap": {version: "4.10.0", existing: true, wantErr: "already exists and is not controlled", want: "unchanged"},
 		"4.9 deletes an owned one":      {version: "4.9.0", existing: true, owned: true, want: "absent"},
 		"4.9 keeps a user ConfigMap":    {version: "4.9.0", existing: true, want: "unchanged"},
+		"4.9 with exporterConfig fails and keeps an owned one": {
+			version: "4.9.0", exporterConfig: `{"observability":{"logs":{"format":"json"}}}`, existing: true, owned: true,
+			wantErr: "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later", want: "unchanged",
+		},
 		"disabled deletes an owned one": {disabled: true, existing: true, owned: true, want: "absent"},
 		"disabled keeps a user one":     {disabled: true, existing: true, want: "unchanged"},
 	}
@@ -506,6 +519,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				Enabled: new(!test.disabled), Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: test.version,
 			})
 			cr.UID = "gpu-cluster-uid"
+			if test.exporterConfig != "" {
+				cr.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
+			}
 
 			scheme := runtime.NewScheme()
 			for _, add := range []func(*runtime.Scheme) error{
@@ -545,7 +561,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			case "unchanged":
 				require.NoError(t, err)
 				require.Equal(t, stale, actual.Data)
-				require.Empty(t, actual.OwnerReferences)
+				require.Equal(t, test.owned, metav1.IsControlledBy(actual, cr))
 			default:
 				require.NoError(t, err)
 				require.NotEqual(t, stale, actual.Data)
