@@ -32,7 +32,7 @@ import (
 func TestExplicitEmptyLegacyCSVWarns(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "name: ''")}
 
-	resolved, err := ResolveExporterConfig(t.Context(), nil, "gpu-operator", "dcgm-exporter:4.10.0", spec, "", false)
+	resolved, err := ResolveExporterConfig("dcgm-exporter:4.10.0", spec, "", false)
 	require.NoError(t, err)
 	assert.Equal(t, []ConfigWarning{{Field: configField + ".name", Replacement: "dcgmExporter.config.metrics"}}, resolved.Warnings)
 	assert.Empty(t, resolved.options.MetricsConfigName)
@@ -45,10 +45,7 @@ func TestExporterWarningLog(t *testing.T) {
 		PodLabelAllowlistRegex: []string{},
 		Config:                 configOptionsJSON(t, "name: counters\nserver: {listen_health: ':9999'}"),
 	}
-	resolved, err := ResolveExporterConfig(
-		t.Context(), nil,
-		"operator", currentExporterImage, spec, "", false,
-	)
+	resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.NoError(t, err)
 	owner := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{UID: "uid", Generation: 1}}
 	var entries []string

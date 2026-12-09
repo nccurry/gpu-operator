@@ -21,11 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -41,7 +37,7 @@ func configOptionsJSON(t *testing.T, source string) *apiextensionsv1.JSON {
 	return &apiextensionsv1.JSON{Raw: data}
 }
 
-// TestExporterConfigOverlay checks source equivalence, inherited defaults, and list replacement.
+// TestExporterConfigOverlay checks inherited defaults and list replacement.
 func TestExporterConfigOverlay(t *testing.T) {
 	const overlay = `
 metrics:
@@ -68,30 +64,17 @@ observability:
 outputs:
   team: {listen: ":9400"}
 `
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "team-v2", Namespace: "operator"},
-		Immutable:  new(true),
-		BinaryData: map[string][]byte{"exporter.yaml": []byte(overlay)},
-	}
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	spec := &gpuv1.DCGMExporterSpec{
 		EnablePodLabels:        new(true),
 		PodLabelAllowlistRegex: []string{"^legacy$"},
 		Config:                 configOptionsJSON(t, overlay),
 	}
 
-	direct, err := ResolveExporterConfig(t.Context(), reader, "operator", currentExporterImage, spec, "local-dcgm:5555", false)
+	resolved, err := ResolveExporterConfig(currentExporterImage, spec, "local-dcgm:5555", false)
 	require.NoError(t, err)
-	spec.Config = configOptionsJSON(t, "configMap: {name: team-v2, key: exporter.yaml}")
-	referenced, err := ResolveExporterConfig(t.Context(), reader, "operator", currentExporterImage, spec, "local-dcgm:5555", false)
-	require.NoError(t, err)
-	assert.Equal(t, direct.ConfigYAML, referenced.ConfigYAML)
-	assert.Equal(t, direct.ConfigVolume, referenced.ConfigVolume)
-	require.NotNil(t, referenced.ConfigVolume.DownwardAPI)
+	require.NotNil(t, resolved.ConfigVolume.DownwardAPI)
 
-	config := parseConfig(t, direct.ConfigYAML)
+	config := parseConfig(t, resolved.ConfigYAML)
 	require.Len(t, config["metrics"], 1)
 	metric := firstMetric(t, config)
 	assert.Equal(t, "team", metric["name"])
@@ -121,7 +104,7 @@ outputs:
 func TestExporterConfigRejectsEmptyMetrics(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "metrics: []")}
 
-	_, err := ResolveExporterConfig(t.Context(), nil, "operator", currentExporterImage, spec, "", false)
+	_, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.ErrorContains(t, err, "one complete entry")
 }
 
@@ -150,10 +133,7 @@ metrics:
 		HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true), Directory: "/my/jobs"},
 	}
 
-	resolved, err := ResolveExporterConfig(
-		t.Context(), nil,
-		"operator", currentExporterImage, spec, "local-dcgm:5555", false,
-	)
+	resolved, err := ResolveExporterConfig(currentExporterImage, spec, "local-dcgm:5555", false)
 	require.NoError(t, err)
 	config := parseConfig(t, resolved.ConfigYAML)
 	assert.Equal(t, map[string]any{"listen_health": "127.0.0.1:9401", "systemd_socket": false}, config["server"])
@@ -243,7 +223,7 @@ func TestExporterConfigChecksEffectiveFacilities(t *testing.T) {
 			if tc.config != "" {
 				spec.Config = configOptionsJSON(t, tc.config)
 			}
-			_, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", tc.dra)
+			_, err := ResolveExporterConfig(currentExporterImage, spec, "", tc.dra)
 			if tc.want != "" {
 				require.ErrorContains(t, err, tc.want)
 				return
@@ -310,7 +290,7 @@ func TestExporterConfigPodReadAccess(t *testing.T) {
 				spec.EnablePodUID = new(true)
 			}
 
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", tc.dra)
+			resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", tc.dra)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantAccess, resolved.ReadPods)
 		})
@@ -325,7 +305,7 @@ func TestExporterLegacyLabelsWithUID(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec.EnablePodUID = new(true)
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+			resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 			require.NoError(t, err)
 
 			kubernetes := nestedMap(nestedMap(parseConfig(t, resolved.ConfigYAML), "sources"), "kubernetes")
@@ -351,7 +331,7 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 			{Name: "DCGM_EXPORTER_INTERVAL", Value: "1000"},
 		},
 	}
-	resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+	resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"--address=:9400", "--collect-interval=2000", "--remote-hostengine-info=remote.example:5555"}, resolved.Args)
 	expectedEnv := append([]gpuv1.EnvVar{}, spec.Env[2:]...)
@@ -370,22 +350,19 @@ func TestExporterConfigOptionGuards(t *testing.T) {
 
 	spec.Args = []string{"-f", DefaultMetricsFilePath}
 	spec.Env = []gpuv1.EnvVar{{Name: configMapDataEnvName, Value: "operator:old-counters"}}
-	resolved, err = ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+	resolved, err = ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.NoError(t, err)
 	assert.False(t, resolved.ConfigMapData, "a collector flag takes precedence over the ConfigMap environment option")
 	require.Len(t, resolved.Env, 1)
 
 	spec.Args = []string{"-m", "operator:old-counters"}
-	resolved, err = ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+	resolved, err = ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.NoError(t, err)
 	assert.True(t, resolved.ConfigMapData)
 	assert.Equal(t, spec.Args, resolved.Args)
 
 	spec.Config = configOptionsJSON(t, "name: selected-counters")
-	resolved, err = ResolveExporterConfig(
-		t.Context(), nil,
-		"operator", currentExporterImage, spec, "", false,
-	)
+	resolved, err = ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.NoError(t, err)
 	assert.False(t, resolved.ConfigMapData)
 	assert.Empty(t, resolved.Args)
@@ -408,7 +385,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 				Args: []string{"$(LISTEN_ARG)", "-r", "$(REMOTE)", "--dump-directory", "$(NODE_NAME)", "--", "$(NODE_NAME)"},
 			}
 
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", image, spec, "", false)
+			resolved, err := ResolveExporterConfig(image, spec, "", false)
 			require.NoError(t, err)
 			assert.False(t, resolved.ReadPods)
 			assert.True(t, resolved.HostNetwork)
@@ -421,7 +398,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			assert.Contains(t, resolved.Env, gpuv1.EnvVar{Name: podUIDEnvName, Value: "false"})
 
 			spec.Args = []string{"--kubernetes-enable-pod-uid=true", "--address=$(NODE_NAME):9500"}
-			resolved, err = ResolveExporterConfig(t.Context(), nil, "", image, spec, "", false)
+			resolved, err = ResolveExporterConfig(image, spec, "", false)
 			require.NoError(t, err)
 			assert.True(t, resolved.ReadPods)
 			assert.Equal(t, []string{"--kubernetes-enable-pod-uid=true"}, resolved.Args)
@@ -439,7 +416,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			Args: []string{"--address=$(LISTEN_ADDRESS)"},
 		}
 
-		resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+		resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 		require.NoError(t, err)
 		assert.Contains(t, resolved.Env, spec.Env[0])
 		assert.Equal(t, spec.Args, resolved.Args)
@@ -451,11 +428,11 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			Args: []string{"--hpc-job-mapping-dir=$(JOB_DIRECTORY)"},
 			Env:  []gpuv1.EnvVar{{Name: "JOB_DIRECTORY", Value: "/jobs"}},
 		}
-		_, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+		_, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 		require.ErrorContains(t, err, "requires a directory mounted")
 
 		spec.HPCJobMapping = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true), Directory: "/jobs"}
-		resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+		resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"--hpc-job-mapping-dir=/jobs"}, resolved.Args)
 	})
@@ -466,7 +443,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 			Env:  []gpuv1.EnvVar{{Name: remoteHostEngineEnvName, Value: "$(DCGM_SERVICE_HOST):5555"}},
 		}
 		for _, image := range []string{"dcgm-exporter:4.9.0", currentExporterImage} {
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", image, spec, "", false)
+			resolved, err := ResolveExporterConfig(image, spec, "", false)
 			require.NoError(t, err)
 			assert.Equal(t, spec.Args, resolved.Args, image)
 			assert.Contains(t, resolved.Env, spec.Env[0], image)
@@ -477,14 +454,14 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 
 	t.Run("explicit host networking permits dynamic remote address", func(t *testing.T) {
 		spec := &gpuv1.DCGMExporterSpec{HostNetwork: new(true), Args: []string{"-r", "$(NODE_NAME):5555"}}
-		resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+		resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, spec.Args, resolved.Args)
 		assert.True(t, resolved.HostNetwork)
 
 		spec.Env = []gpuv1.EnvVar{{Name: "REMOTE_FLAG", Value: "--remote-hostengine-info"}}
 		spec.Args[0] = "$(REMOTE_FLAG)"
-		resolved, err = ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+		resolved, err = ResolveExporterConfig(currentExporterImage, spec, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"--remote-hostengine-info", "$(NODE_NAME):5555"}, resolved.Args)
 	})
@@ -499,7 +476,7 @@ sources:
   dra: {mode: unsupported}
 `),
 	}
-	resolved, err := ResolveExporterConfig(t.Context(), nil, "operator", currentExporterImage, spec, "local-dcgm:5555", true)
+	resolved, err := ResolveExporterConfig(currentExporterImage, spec, "local-dcgm:5555", true)
 	require.NoError(t, err)
 	config := parseConfig(t, resolved.ConfigYAML)
 	sources := nestedMap(config, "sources")
@@ -508,7 +485,7 @@ sources:
 	assert.Len(t, resolved.Warnings, 2)
 
 	spec.Config = configOptionsJSON(t, `sources: {dcgm: {hostengine: "  dcgm.example:5555  "}}`)
-	resolved, err = ResolveExporterConfig(t.Context(), nil, "operator", currentExporterImage, spec, "local-dcgm:5555", true)
+	resolved, err = ResolveExporterConfig(currentExporterImage, spec, "local-dcgm:5555", true)
 	require.NoError(t, err)
 	config = parseConfig(t, resolved.ConfigYAML)
 	assert.Equal(t, "dcgm.example:5555", nestedMap(nestedMap(config, "sources"), "dcgm")["hostengine"])

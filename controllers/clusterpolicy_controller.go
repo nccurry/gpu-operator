@@ -69,7 +69,6 @@ type ClusterPolicyReconciler struct {
 	Namespace        string
 	OperatorMetrics  *OperatorMetrics
 	conditionUpdater conditions.Updater
-	apiReader        client.Reader
 }
 
 // +kubebuilder:rbac:groups=nvidia.com,resources=*,verbs=get;list;watch;create;update;patch;delete
@@ -461,8 +460,6 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 	}
 
 	clusterPolicyCtrl.operatorMetrics = r.OperatorMetrics
-
-	r.apiReader = mgr.GetAPIReader()
 
 	// initialize condition updater
 	r.conditionUpdater = conditions.NewClusterPolicyUpdater(mgr.GetClient())

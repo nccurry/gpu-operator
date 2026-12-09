@@ -27,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 )
 
 // The state factories load manifests from a path hardcoded as a string literal,
@@ -163,20 +165,43 @@ func TestGetWatchSourcesDeduplicates(t *testing.T) {
 	assert.ElementsMatch(t, expectedSources, gotSources)
 }
 
-// TestNewNVIDIADriverManager checks that setup reports a missing driver manifest directory.
-func TestNewNVIDIADriverManager(t *testing.T) {
-	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-driver")
-
-	manager, err := NewNVIDIADriverManager("test-ns", nil, runtime.NewScheme())
-	require.ErrorContains(t, err, "failed to create NVIDIA driver state")
+func TestNewManagerUnsupportedCRD(t *testing.T) {
+	manager, err := NewManager("UnsupportedKind", "test-ns", nil, runtime.NewScheme())
+	require.Error(t, err)
 	assert.Nil(t, manager)
+	assert.Contains(t, err.Error(), "failed to add states: unsupported CRD for state manager factory: UnsupportedKind")
 }
 
-// TestNewGPUClusterManager checks that setup reports a missing GPUCluster manifest directory.
-func TestNewGPUClusterManager(t *testing.T) {
+func TestNewStatesUnsupportedCRD(t *testing.T) {
+	states, err := newStates("UnsupportedKind", "test-ns", nil, runtime.NewScheme())
+	require.Error(t, err)
+	assert.Nil(t, states)
+	assert.Contains(t, err.Error(), "unsupported CRD for state manager factory: UnsupportedKind")
+}
+
+func TestNewStatesNVIDIADriver(t *testing.T) {
+	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-driver")
+
+	states, err := newStates(nvidiav1alpha1.NVIDIADriverCRDName, "test-ns", nil, runtime.NewScheme())
+	require.Error(t, err)
+	assert.Nil(t, states)
+	assert.Contains(t, err.Error(), "failed to create NVIDIA driver state")
+}
+
+func TestNewStatesGPUCluster(t *testing.T) {
 	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-dra-driver")
 
-	manager, err := NewGPUClusterManager("test-ns", nil, nil, runtime.NewScheme())
-	require.ErrorContains(t, err, "failed to create DRA driver state")
+	states, err := newStates(nvidiav1alpha1.GPUClusterCRDName, "test-ns", nil, runtime.NewScheme())
+	require.Error(t, err)
+	assert.Nil(t, states)
+	assert.Contains(t, err.Error(), "failed to create DRA driver state")
+}
+
+func TestNewManagerNVIDIADriver(t *testing.T) {
+	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-driver")
+
+	manager, err := NewManager(nvidiav1alpha1.NVIDIADriverCRDName, "test-ns", nil, runtime.NewScheme())
+	require.Error(t, err)
 	assert.Nil(t, manager)
+	assert.Contains(t, err.Error(), "failed to add states: failed to create NVIDIA driver state")
 }

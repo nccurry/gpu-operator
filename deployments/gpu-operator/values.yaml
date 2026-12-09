@@ -372,7 +372,6 @@ dcgmExporter:
     #   targetLabel: namespace
     #   action: replace
   # Exporter YAML requires DCGM Exporter 4.10.0 or later.
-  # Use config.configMap to reference an immutable ConfigMap in the Operator namespace.
   # See "Configure DCGM Exporter" in the GPU Operator README.
   # config:
   #   observability:

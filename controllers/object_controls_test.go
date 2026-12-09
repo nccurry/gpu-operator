@@ -924,7 +924,7 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 
 	// Register the same controls the production state uses.
 	if component == "DCGMExporter" {
-		addDCGMExporterState(&clusterPolicyController, manifestFile, clusterPolicyController.client)
+		addDCGMExporterState(&clusterPolicyController, manifestFile)
 	} else {
 		addState(&clusterPolicyController, manifestFile)
 	}
@@ -2448,40 +2448,18 @@ func TestServiceMonitor(t *testing.T) {
 	}
 }
 
-// TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet checks that a bad ConfigMap leaves
-// the running exporter in place.
-// TestDCGMExporterConfigMapPodReadAccess checks that the registered state uses one config for
+// TestDCGMExporterInlineConfigPodReadAccess checks that the registered state uses one config for
 // the DaemonSet and Pod grants, and preserves all three resources when config is rejected.
-func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
+func TestDCGMExporterInlineConfigPodReadAccess(t *testing.T) {
 	const namespace = "operator"
-	const key = "exporter.yaml"
-
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: namespace},
-		Immutable:  new(true),
-		Data:       map[string]string{key: "sources: {kubernetes: {pod_uid: true}}"},
-	}
-	mutableConfig := configMap.DeepCopy()
-	mutableConfig.Name = "mutable-exporter-config"
-	mutableConfig.Immutable = new(false)
-
 	policy := getDCGMExporterTestInput("default")
-	policy.Spec.DCGMExporter.Config = referencedExporterConfig(configMap.Name, key)
+	policy.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":true}}}`)}
 
 	testScheme := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(testScheme))
 	require.NoError(t, apiextensionsv1.AddToScheme(testScheme))
 	require.NoError(t, gpuv1.AddToScheme(testScheme))
 
-	// Only the direct reader sees these ConfigMaps. Count reads to catch repeated resolution.
-	var configReads int
-	configReader := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(configMap, mutableConfig).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				configReads++
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		}).Build()
 	k8sClient := fake.NewClientBuilder().WithScheme(testScheme).Build()
 	controller := ClusterPolicyController{
 		client:            k8sClient,
@@ -2493,7 +2471,7 @@ func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
 		runtime:           gpuv1.Containerd,
 		logger:            ctrl.Log.WithName("test"),
 	}
-	addDCGMExporterState(&controller, filepath.Join(cfg.root, dcgmExporterAssetsPath), configReader)
+	addDCGMExporterState(&controller, filepath.Join(cfg.root, dcgmExporterAssetsPath))
 
 	daemonSetKey := client.ObjectKey{Name: "nvidia-dcgm-exporter", Namespace: namespace}
 	roleKey := client.ObjectKey{Name: dcgmExporterReadPodsRole, Namespace: namespace}
@@ -2502,10 +2480,9 @@ func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
 		return controller.step()
 	}
 
-	// Enabling Pod UID updates the DaemonSet and grants access from one read.
+	// Enabling Pod UID updates the DaemonSet and grants access in the same reconcile.
 	_, err := reconcile()
 	require.NoError(t, err)
-	require.Equal(t, 1, configReads)
 
 	daemonSet := &appsv1.DaemonSet{}
 	require.NoError(t, k8sClient.Get(t.Context(), daemonSetKey, daemonSet))
@@ -2538,11 +2515,11 @@ func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
 		apply func(*gpuv1.ClusterPolicySpec)
 		err   string
 	}{
-		"mutable ConfigMap": {
+		"empty metrics": {
 			func(spec *gpuv1.ClusterPolicySpec) {
-				spec.DCGMExporter.Config = referencedExporterConfig(mutableConfig.Name, key)
+				spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"metrics":[]}`)}
 			},
-			"must be immutable",
+			"one complete entry",
 		},
 		"DRA override": {
 			func(spec *gpuv1.ClusterPolicySpec) {
@@ -2598,12 +2575,10 @@ func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
 	require.NotContains(t, updated.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "pod_uid: true")
 
 	// Disabling the state cleans up the workload even when its config cannot be used.
-	policy.Spec.DCGMExporter.Config = referencedExporterConfig(mutableConfig.Name, key)
+	policy.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"metrics":[]}`)}
 	policy.Spec.DCGMExporter.Enabled = new(false)
-	readsBeforeDisable := configReads
 	_, err = reconcile()
 	require.NoError(t, err)
-	require.Equal(t, readsBeforeDisable, configReads)
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), daemonSetKey, &appsv1.DaemonSet{})))
 }
 
@@ -2611,18 +2586,6 @@ func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
 // cannot take over the managed config key.
 func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) {
 	const operatorNamespace = "operator"
-	const configYAML = "{}"
-
-	immutable := true
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config", Namespace: operatorNamespace},
-		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": configYAML},
-	}
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	policy := &gpuv1.ClusterPolicy{
 		Spec: gpuv1.ClusterPolicySpec{
 			DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)},
@@ -2633,7 +2596,7 @@ func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) 
 				Repository: "nvcr.io/nvidia/k8s",
 				Image:      "dcgm-exporter",
 				Version:    "4.10.0",
-				Config:     referencedExporterConfig(configMap.Name, "exporter.yaml"),
+				Config:     &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":true}}}`)},
 			},
 		},
 	}
@@ -2641,7 +2604,6 @@ func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) 
 	controller := ClusterPolicyController{
 		ctx:               context.Background(),
 		singleton:         policy,
-		client:            k8sClient,
 		logger:            ctrl.Log.WithName("test"),
 		operatorNamespace: operatorNamespace,
 		runtime:           gpuv1.Containerd,

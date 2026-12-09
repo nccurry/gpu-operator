@@ -17,7 +17,6 @@
 package controllers
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -26,7 +25,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
@@ -40,7 +38,7 @@ type clusterPolicyExporterConfig struct {
 }
 
 // addDCGMExporterState resolves config before any exporter resource is applied.
-func addDCGMExporterState(n *ClusterPolicyController, path string, reader client.Reader) {
+func addDCGMExporterState(n *ClusterPolicyController, path string) {
 	resources, controls := addResourcesControls(n, path)
 	warnings := &dcgmexporter.WarningLog{}
 
@@ -49,7 +47,7 @@ func addDCGMExporterState(n *ClusterPolicyController, path string, reader client
 			return reconcileResources(state, controls, nil)
 		}
 
-		deployment, err := prepareClusterPolicyDCGMExporter(state, reader)
+		deployment, err := prepareClusterPolicyDCGMExporter(state)
 		if err != nil {
 			return gpuv1.NotReady, err
 		}
@@ -74,9 +72,9 @@ func addDCGMExporterState(n *ClusterPolicyController, path string, reader client
 }
 
 // prepareClusterPolicyDCGMExporter checks the projected config before changing the workload or its grants.
-func prepareClusterPolicyDCGMExporter(n ClusterPolicyController, reader client.Reader) (clusterPolicyExporterConfig, error) {
+func prepareClusterPolicyDCGMExporter(n ClusterPolicyController) (clusterPolicyExporterConfig, error) {
 	spec := &n.singleton.Spec
-	deployment, err := resolveClusterPolicyExporter(n.ctx, reader, n.operatorNamespace, spec)
+	deployment, err := resolveClusterPolicyExporter(spec)
 	if err != nil || deployment.resolved.ConfigVolume == nil {
 		return deployment, err
 	}
@@ -91,12 +89,7 @@ func prepareClusterPolicyDCGMExporter(n ClusterPolicyController, reader client.R
 }
 
 // resolveClusterPolicyExporter selects the image and the Operator's default DCGM Service.
-func resolveClusterPolicyExporter(
-	ctx context.Context,
-	reader client.Reader,
-	namespace string,
-	spec *gpuv1.ClusterPolicySpec,
-) (clusterPolicyExporterConfig, error) {
+func resolveClusterPolicyExporter(spec *gpuv1.ClusterPolicySpec) (clusterPolicyExporterConfig, error) {
 	image, err := gpuv1.ImagePath(&spec.DCGMExporter)
 	if err != nil {
 		return clusterPolicyExporterConfig{}, err
@@ -106,7 +99,7 @@ func resolveClusterPolicyExporter(
 	if spec.DCGM.IsEnabled() {
 		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
-	resolved, err := dcgmexporter.ResolveExporterConfig(ctx, reader, namespace, image, &spec.DCGMExporter, hostEngine, false)
+	resolved, err := dcgmexporter.ResolveExporterConfig(image, &spec.DCGMExporter, hostEngine, false)
 	return clusterPolicyExporterConfig{image: image, resolved: resolved}, err
 }
 

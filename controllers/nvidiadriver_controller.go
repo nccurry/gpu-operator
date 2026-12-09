@@ -395,7 +395,8 @@ func dedupeReconcileRequests(requests []reconcile.Request) []reconcile.Request {
 // SetupWithManager sets up the controller with the Manager.
 func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	// Create state manager
-	stateManager, err := state.NewNVIDIADriverManager(
+	stateManager, err := state.NewManager(
+		nvidiav1alpha1.NVIDIADriverCRDName,
 		r.Namespace,
 		mgr.GetClient(),
 		mgr.GetScheme())

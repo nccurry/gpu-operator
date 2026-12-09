@@ -51,7 +51,7 @@ func TestExporterOptionsAfterValues(t *testing.T) {
 				Args: append(slices.Clone(tc.args), "--address=:9500", "--log-format=json"),
 			}
 
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", tc.image, spec, "", false)
+			resolved, err := ResolveExporterConfig(tc.image, spec, "", false)
 			require.NoError(t, err)
 
 			assert.Equal(t, append(slices.Clone(tc.args), "--log-format=json"), resolved.Args)
@@ -74,7 +74,7 @@ func TestExporterOptionsKeepStringValuesAndTerminators(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: args}
 
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+			resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 			require.NoError(t, err)
 
 			assert.Equal(t, args, resolved.Args)
@@ -95,7 +95,7 @@ func TestExporterRejectsAmbiguousOptions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: args}
 
-			_, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.11.0", spec, "", false)
+			_, err := ResolveExporterConfig("dcgm-exporter:4.11.0", spec, "", false)
 			require.ErrorContains(t, err, "dcgmExporter.args[0] must use --flag=value")
 		})
 	}
@@ -113,7 +113,7 @@ outputs:
     listen: "[::]:9400"
 `),
 	}
-	resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+	resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 	require.NoError(t, err)
 	assert.Empty(t, resolved.Args)
 	config := parseConfig(t, resolved.ConfigYAML)
@@ -179,7 +179,7 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: test.args, Env: test.env}
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
+			resolved, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
 			require.NoError(t, err)
 			got, set := effectiveStringOption(resolved.effectiveArgs, resolved.effectiveEnv, test.envName, test.flags...)
 			assert.Equal(t, test.set, set)

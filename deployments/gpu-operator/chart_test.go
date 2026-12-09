@@ -95,16 +95,6 @@ dcgmExporter:
 				},
 			},
 		},
-		"ConfigMap reference": {
-			values: `
-dcgmExporter:
-  config:
-    configMap: {name: exporter-config, key: "true"}
-`,
-			want: map[string]any{
-				"config": map[string]any{"configMap": map[string]any{"name": "exporter-config", "key": "true"}},
-			},
-		},
 		"legacy CSV with YAML overrides": {
 			values: fmt.Sprintf(`
 dcgmExporter:
@@ -213,6 +203,19 @@ func readExporterChartObjects(t *testing.T, output, kind, csvName string) (map[s
 		}
 	}
 	return exporter, csv
+}
+
+// TestExporterConfigRejectsConfigMapReference checks that Helm directs users to inline YAML.
+func TestExporterConfigRejectsConfigMapReference(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+	cmd.Stdin = strings.NewReader("dcgmExporter: {config: {configMap: {name: exporter, key: config.yaml}}}")
+	output, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "Put exporter YAML directly under dcgmExporter.config")
 }
 
 // TestLegacyExporterCSVRejectsInvalidName checks invalid names before the chart creates a ConfigMap.

@@ -45,7 +45,6 @@ const (
 
 func NewStateDCGMExporter(
 	k8sClient client.Client,
-	configReader client.Reader,
 	namespace string,
 	scheme *runtime.Scheme,
 	manifestDir string) (State, error) {
@@ -70,7 +69,7 @@ func NewStateDCGMExporter(
 			ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster,
 			imagePath, apiVersion, openshiftVersion string,
 		) (any, error) {
-			return buildDCGMExporterRenderData(ctx, s, configReader, cr, imagePath, apiVersion, openshiftVersion, warnings)
+			return buildDCGMExporterRenderData(ctx, s, cr, imagePath, apiVersion, openshiftVersion, warnings)
 		},
 	}, nil
 }
@@ -79,7 +78,6 @@ func NewStateDCGMExporter(
 func buildDCGMExporterRenderData(
 	ctx context.Context,
 	s *configurableState,
-	configReader client.Reader,
 	cr *nvidiav1alpha1.GPUCluster,
 	imagePath, apiVersion, openshiftVersion string,
 	warnings *dcgmexporter.WarningLog,
@@ -106,7 +104,7 @@ func buildDCGMExporterRenderData(
 		renderServiceMonitor = false
 	}
 
-	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(ctx, configReader, s.namespace, imagePath, spec, remoteHostEngine, true)
+	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
 	if err != nil {
 		return nil, err
 	}

@@ -468,7 +468,7 @@ spec:
                     type: array
                   config:
                     description: |-
-                      Config accepts DCGM Exporter options inline or from a configMap in the Operator namespace.
+                      Config contains inline DCGM Exporter options.
                       The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true

@@ -71,34 +71,6 @@ dcgmExporter:
         level: debug
 ```
 
-You can also set `config.configMap` to the name and key of a YAML mapping in an immutable ConfigMap in the GPU Operator namespace. Choose one source for exporter YAML. A ConfigMap reference and direct exporter keys cannot be used together. Restrict control of referenced ConfigMaps to trusted administrators. Their settings can enable features that grant the exporter cluster-wide Pod read access.
-
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: dcgm-exporter-config-v1
-  namespace: gpu-operator
-immutable: true
-data:
-  dcgm-exporter.yaml: |
-    observability:
-      logs:
-        format: json
-        level: debug
-```
-
-Select the ConfigMap in either custom resource. In Helm values, use the same `dcgmExporter` block at the top level.
-
-```yaml
-spec:
-  dcgmExporter:
-    config:
-      configMap:
-        name: dcgm-exporter-config-v1
-        key: dcgm-exporter.yaml
-```
-
 The Operator fills in defaults, merges maps by key, and replaces lists. Supply one `metrics` entry with a `name` and either a CSV `file` or a nonempty `fields` list. Omit `every` to use the default collection interval. For example, these Helm values collect two metrics every 15 seconds. The `every` field sets how often the exporter collects metrics. The ServiceMonitor interval controls how often Prometheus scrapes them.
 
 ```yaml
@@ -116,7 +88,7 @@ dcgmExporter:
             help: GPU utilization as a ratio.
 ```
 
-The Operator projects the merged YAML from a Pod-template annotation into `/etc/dcgm-exporter/operator/config/dcgm-exporter.yaml`. The final YAML counts toward Kubernetes' 256 KiB total limit for Pod annotations, even when the input comes from a ConfigMap. Keep credentials in Secrets. To revise a ConfigMap, create it under a new name and update the reference. A change to the generated YAML updates the DaemonSet Pod template. If the DaemonSet uses `OnDelete`, replace its Pods to pick up the new template.
+The Operator projects the merged YAML from a Pod-template annotation into `/etc/dcgm-exporter/operator/config/dcgm-exporter.yaml`. The final YAML counts toward Kubernetes' 256 KiB total limit for Pod annotations. Keep credentials in Secrets. A change to the generated YAML updates the DaemonSet Pod template. If the DaemonSet uses `OnDelete`, replace its Pods to pick up the new template.
 
 ### Managed settings and legacy inputs
 

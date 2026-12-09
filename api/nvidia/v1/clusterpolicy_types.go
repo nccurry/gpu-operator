@@ -1051,7 +1051,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
 	Env []EnvVar `json:"env,omitempty"`
 
-	// Config accepts DCGM Exporter options inline or from a configMap in the Operator namespace.
+	// Config contains inline DCGM Exporter options.
 	// The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields

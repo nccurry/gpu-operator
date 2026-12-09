@@ -323,10 +323,10 @@ func (r *GPUClusterReconciler) enqueueAllGPUClusters(ctx context.Context, _ *nvi
 
 func (r *GPUClusterReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	// The state manager renders the DRA driver operand for the GPUCluster.
-	stateManager, err := state.NewGPUClusterManager(
+	stateManager, err := state.NewManager(
+		nvidiav1alpha1.GPUClusterCRDName,
 		r.Namespace,
 		mgr.GetClient(),
-		mgr.GetAPIReader(),
 		mgr.GetScheme())
 	if err != nil {
 		return fmt.Errorf("error creating state manager: %w", err)

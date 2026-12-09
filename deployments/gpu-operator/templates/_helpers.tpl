@@ -115,6 +115,9 @@ Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
 {{- end -}}
 {{- end -}}
 {{- with .config -}}
+{{- if hasKey . "configMap" -}}
+{{- fail "dcgmExporter.config.configMap is unsupported. Put exporter YAML directly under dcgmExporter.config" -}}
+{{- end -}}
 {{- include "gpu-operator.validate-exporter-csv-name" . -}}
 {{- with omit . "create" "data" -}}
 {{- $_ := set $spec "config" . -}}

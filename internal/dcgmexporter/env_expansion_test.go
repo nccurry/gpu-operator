@@ -58,7 +58,7 @@ func TestExporterOptionExpansionLimits(t *testing.T) {
 			} {
 				t.Run(name, func(t *testing.T) {
 					spec := &gpuv1.DCGMExporterSpec{Args: tc.args, Env: tc.env}
-					resolved, err := ResolveExporterConfig(t.Context(), nil, "", image, spec, "", false)
+					resolved, err := ResolveExporterConfig(image, spec, "", false)
 					require.ErrorIs(t, err, tc.err)
 					assert.Empty(t, resolved)
 				})

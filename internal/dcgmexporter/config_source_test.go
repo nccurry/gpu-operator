@@ -23,44 +23,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-// TestExporterConfigSourceErrors checks invalid inputs before template rendering.
-func TestExporterConfigSourceErrors(t *testing.T) {
-	for name, tc := range map[string]struct {
-		config string
-		data   string
-		want   string
-	}{
-		"scalar":        {"true", "", "must contain a YAML mapping"},
-		"two sources":   {"configMap: {name: team-v2, key: exporter.yaml}\nserver: {}", "", "either direct exporter options or configMap"},
-		"missing name":  {"configMap: {key: exporter.yaml}", "", ".configMap.name"},
-		"missing key":   {"configMap: {name: team-v2}", "", ".configMap.key"},
-		"missing map":   {"configMap: {name: missing, key: exporter.yaml}", "", "was not found in the Operator namespace"},
-		"missing data":  {"configMap: {name: team-v2, key: unknown.yaml}", "{}", "key \"unknown.yaml\" was not found"},
-		"bad YAML":      {"configMap: {name: team-v2, key: exporter.yaml}", "server: [", "must contain a YAML mapping"},
-		"two documents": {"configMap: {name: team-v2, key: exporter.yaml}", "{}\n---\n{}", "must contain a single YAML mapping"},
-		"duplicate key": {"configMap: {name: team-v2, key: exporter.yaml}", "server: {}\nserver: {}", "must contain a YAML mapping"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			scheme := runtime.NewScheme()
-			require.NoError(t, corev1.AddToScheme(scheme))
-			configMap := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "team-v2", Namespace: "operator"},
-				Immutable:  new(true),
-				Data:       map[string]string{"exporter.yaml": tc.data},
-			}
-			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
-			spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, tc.config)}
-			_, err := ResolveExporterConfig(t.Context(), reader, "operator", currentExporterImage, spec, "", false)
-			require.ErrorContains(t, err, tc.want)
-		})
-	}
+// TestExporterConfigRejectsRemovedConfigMapSource points users to inline YAML.
+func TestExporterConfigRejectsRemovedConfigMapSource(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "configMap: {name: team-v2, key: exporter.yaml}")}
+
+	_, err := ResolveExporterConfig(currentExporterImage, spec, "", false)
+	require.ErrorContains(t, err, "Put exporter YAML directly under dcgmExporter.config")
 }
 
 // TestExporterConfigBoundsInput checks that short, readable aliases work and oversized input fails early.
@@ -78,11 +50,10 @@ func TestExporterConfigBoundsInput(t *testing.T) {
 func TestExporterConfigPassesThroughLegacyMetrics(t *testing.T) {
 	for _, image := range []string{"dcgm-exporter:4.9.0", currentExporterImage} {
 		t.Run(image, func(t *testing.T) {
-			reader := fake.NewClientBuilder().Build()
 			t.Run("mounted CSV", func(t *testing.T) {
 				spec := &gpuv1.DCGMExporterSpec{Config: configOptionsJSON(t, "name: custom-counters")}
 
-				resolved, err := ResolveExporterConfig(t.Context(), reader, "operator", image, spec, "", false)
+				resolved, err := ResolveExporterConfig(image, spec, "", false)
 				require.NoError(t, err)
 
 				volume, mount := resolved.MetricsConfigVolume()
@@ -96,7 +67,7 @@ func TestExporterConfigPassesThroughLegacyMetrics(t *testing.T) {
 			t.Run("API-backed CSV", func(t *testing.T) {
 				spec := &gpuv1.DCGMExporterSpec{Args: []string{"-m", "operator:custom-counters"}}
 
-				resolved, err := ResolveExporterConfig(t.Context(), reader, "operator", image, spec, "", false)
+				resolved, err := ResolveExporterConfig(image, spec, "", false)
 				require.NoError(t, err)
 
 				assert.True(t, resolved.ConfigMapData)
@@ -122,7 +93,7 @@ func TestExporterConfigRejectsInvalidLegacySelectors(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ResolveExporterConfig(t.Context(), nil, "operator", currentExporterImage, &tc.spec, "", false)
+			_, err := ResolveExporterConfig(currentExporterImage, &tc.spec, "", false)
 			require.ErrorContains(t, err, tc.want)
 			assert.NotContains(t, err.Error(), "Invalid/name")
 		})

@@ -18,7 +18,6 @@ package dcgmexporter
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +25,7 @@ import (
 	"strings"
 
 	yamlv3 "go.yaml.in/yaml/v3"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -43,14 +37,13 @@ const (
 	maxConfigWork    = 1 << 20
 )
 
-// configInput holds the validated sources used to resolve exporter settings.
+// configInput holds inline exporter settings and the legacy CSV name.
 type configInput struct {
 	overlay map[string]any
-	ref     *corev1.ConfigMapKeySelector
 	csvName *string
 }
 
-// splitConfig separates Operator selectors from exporter options before reading resources.
+// splitConfig separates inline exporter options from the legacy CSV keys.
 func splitConfig(spec *gpuv1.DCGMExporterSpec) (configInput, error) {
 	if spec.Config == nil {
 		return configInput{}, nil
@@ -74,91 +67,17 @@ func splitConfig(spec *gpuv1.DCGMExporterSpec) (configInput, error) {
 		input.csvName = &name
 	}
 
-	selector, hasSelector := overlay["configMap"]
+	if _, exists := overlay["configMap"]; exists {
+		return configInput{}, fmt.Errorf(
+			"%s.configMap is unsupported. Put exporter YAML directly under %s",
+			configField, configField,
+		)
+	}
+
 	delete(overlay, "name")
 	delete(overlay, "create")
 	delete(overlay, "data")
-	delete(overlay, "configMap")
-
-	if hasSelector {
-		if len(overlay) != 0 {
-			return configInput{}, fmt.Errorf("%s must use either direct exporter options or configMap", configField)
-		}
-		input.ref, err = parseConfigMapSelector(selector)
-		if err != nil {
-			return configInput{}, err
-		}
-	}
 	return input, nil
-}
-
-// parseConfigMapSelector validates the immutable ConfigMap name and key before reconciliation reads it.
-func parseConfigMapSelector(selector any) (*corev1.ConfigMapKeySelector, error) {
-	fields, ok := selector.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%s.configMap must contain a name and key", configField)
-	}
-	name, _ := fields["name"].(string)
-	key, _ := fields["key"].(string)
-	if name == "" || len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return nil, fmt.Errorf("%s.configMap.name must be a valid ConfigMap name", configField)
-	}
-	if len(validation.IsConfigMapKey(key)) != 0 {
-		return nil, fmt.Errorf("%s.configMap.key must be a valid ConfigMap key", configField)
-	}
-	if len(fields) != 2 {
-		return nil, fmt.Errorf("%s.configMap accepts only name and key", configField)
-	}
-	return &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}, nil
-}
-
-// readConfigOverlay reads a pinned revision from the Operator namespace.
-func readConfigOverlay(
-	ctx context.Context,
-	reader client.Reader,
-	namespace string,
-	ref *corev1.ConfigMapKeySelector,
-) (map[string]any, error) {
-	name, key := ref.Name, ref.Key
-
-	configMap := &corev1.ConfigMap{}
-	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, configMap); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("%s ConfigMap %q was not found in the Operator namespace", configField, name)
-		}
-		return nil, fmt.Errorf("read %s ConfigMap %q in the Operator namespace: %w", configField, name, err)
-	}
-	if configMap.Immutable == nil || !*configMap.Immutable {
-		return nil, fmt.Errorf("%s ConfigMap %q must be immutable", configField, name)
-	}
-
-	data, found := configMap.BinaryData[key]
-	if text, inData := configMap.Data[key]; inData {
-		data, found = []byte(text), true
-	}
-	if !found {
-		return nil, fmt.Errorf("%s key %q was not found in ConfigMap %q", configField, key, name)
-	}
-
-	if err := checkConfigInput(data); err != nil {
-		return nil, fmt.Errorf("%s ConfigMap %q key %q %w", configField, name, key, err)
-	}
-	// Use the same YAML scalar conversion as a Kubernetes client submitting the CR.
-	raw, err := yaml.YAMLToJSONStrict(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
-	}
-	overlay, err := decodeConfigObject(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s ConfigMap %q key %q must contain a YAML mapping", configField, name, key)
-	}
-	for _, field := range []string{"configMap", "name", "create", "data"} {
-		if _, exists := overlay[field]; exists {
-			return nil, fmt.Errorf("%s ConfigMap %q contains Operator field %q", configField, name, field)
-		}
-	}
-
-	return overlay, nil
 }
 
 // checkConfigInput bounds YAML expansion before converting aliases or rendering indentation.
@@ -196,7 +115,7 @@ func fitsConfigBudget(node *yamlv3.Node, depth int, budget *int) bool {
 	return true
 }
 
-// decodeConfigObject preserves numbers from either normalized source.
+// decodeConfigObject preserves numbers from JSON in the custom resource.
 func decodeConfigObject(raw []byte) (map[string]any, error) {
 	var config map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))

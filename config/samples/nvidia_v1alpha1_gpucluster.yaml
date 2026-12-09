@@ -57,12 +57,6 @@ spec:
     #     logs:
     #       format: json
     #       level: debug
-    # Or replace the exporter YAML keys with an immutable ConfigMap reference.
-    # Put the ConfigMap in the GPU Operator namespace. Use a new name for each revision.
-    # config:
-    #   configMap:
-    #     name: dcgm-exporter-config-v1
-    #     key: dcgm-exporter.yaml
     service:
       internalTrafficPolicy: Cluster
     serviceMonitor:

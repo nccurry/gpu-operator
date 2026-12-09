@@ -69,7 +69,7 @@ func newTestDCGMExporterState(t *testing.T, serviceMonitorCRD bool) *configurabl
 	client := fake.NewClientBuilder().
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD)).
 		Build()
-	s, err := NewStateDCGMExporter(client, client, "test-operator", runtime.NewScheme(), dcgmExporterManifestDir)
+	s, err := NewStateDCGMExporter(client, "test-operator", runtime.NewScheme(), dcgmExporterManifestDir)
 	require.NoError(t, err)
 	return s.(*configurableState)
 }
@@ -285,27 +285,13 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 
 // TestDCGMExporterConfigOverlayProjection checks that GPUCluster projects the merged YAML.
 func TestDCGMExporterConfigOverlayProjection(t *testing.T) {
-	spec := &nvidiav1.DCGMExporterSpec{
-		Config: referencedExporterConfig("exporter-config-v1", "true"),
-	}
 	const labelPattern = "^example.com/exporter-color$"
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: "test-operator"},
-		Immutable:  new(true),
-		Data: map[string]string{
-			"true": "sources: {kubernetes: {pod_labels: {enabled: true, allow: ['" + labelPattern + "']}}}",
-		},
+	s := newTestDCGMExporterState(t, false)
+	spec := &nvidiav1.DCGMExporterSpec{
+		Config: &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"sources":{"kubernetes":{"pod_labels":{"enabled":true,"allow":[%q]}}}}`, labelPattern)},
 	}
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	// The exporter must read the selected ConfigMap through the API reader.
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-	configReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
-	s, err := NewStateDCGMExporter(k8sClient, configReader, "test-operator", scheme, dcgmExporterManifestDir)
-	require.NoError(t, err)
-	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
 
-	objs, err := s.(*configurableState).getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
+	objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
 
 	daemonSet := findDaemonSet(t, objs)
@@ -331,26 +317,10 @@ func TestDCGMExporterConfigOverlayProjection(t *testing.T) {
 // TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn checks that the GPUCluster exporter can
 // reach a loopback host engine only with host networking.
 func TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
-	const configYAML = "sources: {dcgm: {hostengine: localhost:5555}}"
-
-	immutable := true
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "loopback-config", Namespace: "test-operator"},
-		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": configYAML},
-	}
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
-
-	s, err := NewStateDCGMExporter(k8sClient, k8sClient, "test-operator", scheme, dcgmExporterManifestDir)
-	require.NoError(t, err)
-	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
-	exporter := s.(*configurableState)
-
+	exporter := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
 		HostNetwork: new(false),
-		Config:      referencedExporterConfig(configMap.Name, "exporter.yaml"),
+		Config:      &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"dcgm":{"hostengine":"localhost:5555"}}}`)},
 	}
 	cr := exporterCR(spec)
 	objects, err := exporter.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -371,21 +341,9 @@ func TestDCGMExporterOverlayLoopbackRequiresHostNetworkOptIn(t *testing.T) {
 // TestDCGMExporterSyncConfigRevisions checks which configuration and permissions survive an invalid update.
 func TestDCGMExporterSyncConfigRevisions(t *testing.T) {
 	const namespace = "test-operator"
-	const configKey = "exporter.yaml"
 	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
-	revision := func(name, yaml string, immutable bool) *corev1.ConfigMap {
-		return &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			Immutable:  &immutable,
-			Data:       map[string]string{configKey: yaml},
-		}
-	}
-	k8sClient := newDCGMExporterSyncClient(t, false,
-		revision("exporter-a", "sources: {kubernetes: {pod_uid: false}}", true),
-		revision("exporter-b", "sources: {kubernetes: {pod_uid: true}}", true),
-		revision("exporter-mutable", "sources: {kubernetes: {pod_uid: false}}", false),
-	)
-	s, err := NewStateDCGMExporter(k8sClient, k8sClient, namespace, k8sClient.Scheme(), dcgmExporterManifestDir)
+	k8sClient := newDCGMExporterSyncClient(t, false)
+	s, err := NewStateDCGMExporter(k8sClient, namespace, k8sClient.Scheme(), dcgmExporterManifestDir)
 	require.NoError(t, err)
 
 	var warnings []string
@@ -401,7 +359,7 @@ func TestDCGMExporterSyncConfigRevisions(t *testing.T) {
 	ctx := log.IntoContext(t.Context(), logger)
 	catalog := draSupportedCatalog()
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		Config:       referencedExporterConfig("exporter-a", configKey),
+		Config:       &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":false}}}`)},
 		EnablePodUID: new(false),
 	})
 	cr.UID, cr.Generation = "exporter-owner", 1
@@ -439,7 +397,7 @@ func TestDCGMExporterSyncConfigRevisions(t *testing.T) {
 	assert.Contains(t, warnings[0], "dcgmExporter.enablePodUID")
 
 	cr.Generation++
-	cr.Spec.DCGMExporter.Config = referencedExporterConfig("exporter-b", configKey)
+	cr.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":true}}}`)}
 	sync()
 	b := getDaemonSet()
 	assert.Contains(t, b.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "pod_uid: true")
@@ -449,24 +407,17 @@ func TestDCGMExporterSyncConfigRevisions(t *testing.T) {
 	assert.Contains(t, warnings[1], "dcgmExporter.enablePodUID")
 	bRBAC := readRBAC()
 
-	for _, invalid := range []struct {
-		name string
-		want string
-	}{
-		{name: "exporter-missing", want: "was not found"},
-		{name: "exporter-mutable", want: "must be immutable"},
-	} {
-		cr.Generation++
-		cr.Spec.DCGMExporter.Config = referencedExporterConfig(invalid.name, configKey)
-		state, err := s.Sync(ctx, cr, catalog)
-		require.ErrorContains(t, err, invalid.want)
-		assert.Equal(t, SyncState(SyncStateNotReady), state)
-		assert.Equal(t, b, getDaemonSet())
-		assert.Equal(t, bRBAC, readRBAC())
-	}
+	// Reject an invalid inline update before changing the workload or its grants.
+	cr.Generation++
+	cr.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"metrics":[]}`)}
+	state, err := s.Sync(ctx, cr, catalog)
+	require.ErrorContains(t, err, "one complete entry")
+	assert.Equal(t, SyncState(SyncStateNotReady), state)
+	assert.Equal(t, b, getDaemonSet())
+	assert.Equal(t, bRBAC, readRBAC())
 
 	cr.Generation++
-	cr.Spec.DCGMExporter.Config = referencedExporterConfig("exporter-a", configKey)
+	cr.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":false}}}`)}
 	sync()
 	assert.Equal(t, a.Spec.Template, getDaemonSet().Spec.Template)
 }
@@ -568,7 +519,7 @@ func TestDCGMExporterSyncPreservesCollectorConfigMap(t *testing.T) {
 		WithRESTMapper(mapper).
 		WithObjects(collector.DeepCopy()).
 		Build()
-	state, err := NewStateDCGMExporter(k8sClient, k8sClient, namespace, scheme, dcgmExporterManifestDir)
+	state, err := NewStateDCGMExporter(k8sClient, namespace, scheme, dcgmExporterManifestDir)
 	require.NoError(t, err)
 
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -882,9 +833,4 @@ func TestDCGMExporterLegacyPin(t *testing.T) {
 // csvExporterConfig selects the deprecated collector ConfigMap in render tests.
 func csvExporterConfig(name string) *apiextensionsv1.JSON {
 	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"name":%q}`, name)}
-}
-
-// referencedExporterConfig selects an immutable config revision in render tests.
-func referencedExporterConfig(name, key string) *apiextensionsv1.JSON {
-	return &apiextensionsv1.JSON{Raw: fmt.Appendf(nil, `{"configMap":{"name":%q,"key":%q}}`, name, key)}
 }

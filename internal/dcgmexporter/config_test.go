@@ -148,7 +148,7 @@ func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.9.0", &test.spec, "", false)
+			resolved, err := ResolveExporterConfig("dcgm-exporter:4.9.0", &test.spec, "", false)
 			require.NoError(t, err)
 			assert.Equal(t, test.wantUID, resolved.options.PodUID)
 			assert.Equal(t, test.wantLabel, resolved.options.PodLabels)

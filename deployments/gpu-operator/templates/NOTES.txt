@@ -1,6 +1,5 @@
 {{- $config := .Values.dcgmExporter.config | default dict -}}
 {{- if or (hasKey $config "create") (hasKey $config "data") }}
 The dcgmExporter.config.create and dcgmExporter.config.data values are deprecated.
-GPU Operator accepts dcgmExporter.config.metrics and exporter YAML ConfigMap
-references with DCGM Exporter 4.10.0 or later.
+GPU Operator accepts inline YAML under dcgmExporter.config with DCGM Exporter 4.10.0 or later.
 {{- end }}

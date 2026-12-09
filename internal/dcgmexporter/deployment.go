@@ -17,7 +17,6 @@
 package dcgmexporter
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"path"
@@ -27,7 +26,6 @@ import (
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -77,9 +75,7 @@ type ResolvedConfig struct {
 
 // ResolveExporterConfig selects matching probes and resolves one config for the chosen image.
 func ResolveExporterConfig(
-	ctx context.Context,
-	reader client.Reader,
-	namespace, image string,
+	image string,
 	spec *gpuv1.DCGMExporterSpec,
 	hostEngine string,
 	dra bool,
@@ -98,7 +94,7 @@ func ResolveExporterConfig(
 	}
 
 	if !usesDedicatedHealth(image) {
-		if len(input.overlay) != 0 || input.ref != nil {
+		if len(input.overlay) != 0 {
 			return ResolvedConfig{}, fmt.Errorf(
 				"GPU Operator requires DCGM Exporter 4.10.0 or later for YAML overrides in dcgmExporter.config",
 			)
@@ -110,13 +106,6 @@ func ResolveExporterConfig(
 		resolvedConfig.ReadPods = dra || resolvedConfig.options.PodUID || resolvedConfig.options.PodLabels
 		resolvedConfig.ConfigMapData = usesConfigMapData(resolvedConfig.configMapDataSelector())
 		return resolvedConfig, nil
-	}
-
-	if input.ref != nil {
-		input.overlay, err = readConfigOverlay(ctx, reader, namespace, input.ref)
-		if err != nil {
-			return ResolvedConfig{}, err
-		}
 	}
 
 	resolvedConfig := ResolvedConfig{

@@ -62,7 +62,7 @@ func TestResolveExporterConfig(t *testing.T) {
 				},
 			}
 
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", tc.image, spec, "", false)
+			resolved, err := ResolveExporterConfig(tc.image, spec, "", false)
 			require.NoError(t, err)
 
 			// Both renderers need these settings independent of how the exporter is configured.
