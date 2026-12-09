@@ -602,6 +602,13 @@ spec:
                       - name
                       type: object
                     type: array
+                  exporterConfig:
+                    description: |-
+                      Optional: DCGM Exporter YAML config that the Operator merges over the config it
+                      generates. Requires DCGM Exporter 4.10 or later. Exporter env vars and args
+                      override it.
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                   hostNetwork:
                     description: HostNetwork allows the DCGM-Exporter daemon set to
                       expose metrics port on the host's network namespace.
