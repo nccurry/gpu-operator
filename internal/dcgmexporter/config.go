@@ -149,9 +149,11 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 	mergeConfig(config, exporterConfig)
 	// The Pod ports, probes and metrics Service depend on these values, so the user's
 	// YAML can't change them.
-	config["version"] = 2
-	setValue(config, healthListen, "server", "listen_health")
-	setValue(config, metricsListen, "outputs", "prometheus", "listen")
+	mergeConfig(config, map[string]any{
+		"version": 2,
+		"server":  map[string]any{"listen_health": healthListen},
+		"outputs": map[string]any{"prometheus": map[string]any{"type": "prometheus", "listen": metricsListen}},
+	})
 
 	data, err := yaml.Marshal(config)
 	if err != nil {

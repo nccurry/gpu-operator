@@ -177,12 +177,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
 	generatedConfig, generatedConfigHash := "", ""
-	hostNetwork := spec.IsHostNetworkEnabled()
 	if !dcgmexporter.IsLegacyImage(imagePath) {
-		// The exporter reaches a DCGM on the node's localhost only on the node network.
-		hostNetwork = hostNetwork || dcgmexporter.HostEngineIsLoopback(spec)
 		data, err := dcgmexporter.RenderConfig(spec, dcgmexporter.RenderOptions{
-			HostEngine: remoteHostEngine, HostNetwork: hostNetwork, DRA: true,
+			HostEngine: remoteHostEngine, HostNetwork: spec.IsHostNetworkEnabled(), DRA: true,
 		})
 		if err != nil {
 			return nil, err
@@ -204,7 +201,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		EnablePodLabels:              spec.IsPodLabelsEnabled(),
 		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  hostNetwork,
+		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		GeneratedConfig:              generatedConfig,

@@ -381,7 +381,8 @@ dcgmExporter:
     #   targetLabel: namespace
     #   action: replace
   # DCGM Exporter configuration
-  # This block is used to configure DCGM Exporter to emit a customized list of metrics.
+  # This block holds two kinds of settings: the "name", "create" and "data" keys select
+  # a custom metrics CSV, and every other key is DCGM Exporter YAML (see below).
   # Use "name" to either point to an existing ConfigMap or to create a new one with a
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
@@ -407,6 +408,8 @@ dcgmExporter:
     # The Operator merges it over the config it generates, but keeps its own version,
     # health listener and Prometheus listen address. Exporter env vars and args
     # override this YAML.
+    # A DCGM host engine on the node's localhost also needs `hostNetwork: true`.
+    # Turning on pod UID or pod labels in this YAML grants the exporter Pod read access.
     # observability:
     #   logs:
     #     format: json

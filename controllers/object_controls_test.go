@@ -1981,15 +1981,13 @@ func TestDCGMExporter(t *testing.T) {
 }
 
 // TestDCGMExporterPodReadAccess checks that the exporter gets Pod read access and a service
-// account token when the typed fields, its env vars or exporterConfig turn on pod metadata.
+// account token when exporterConfig turns on pod metadata. TestDCGMExporter covers the
+// typed fields and env vars.
 func TestDCGMExporterPodReadAccess(t *testing.T) {
 	tests := map[string]struct {
 		spec gpuv1.DCGMExporterSpec
 		want bool
 	}{
-		"off":   {},
-		"typed": {spec: gpuv1.DCGMExporterSpec{EnablePodUID: new(true)}, want: true},
-		"env":   {spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{{Name: DCGMExporterPodLabelsEnvName, Value: "true"}}}, want: true},
 		"exporterConfig pod labels": {
 			spec: gpuv1.DCGMExporterSpec{ExporterConfig: &apiextensionsv1.JSON{
 				Raw: []byte(`{"sources":{"kubernetes":{"pod_labels":{"enabled":true}}}}`),
@@ -2038,8 +2036,6 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		exporterConfig string
 		existing       *corev1.ConfigMap
 		wantErr        string
-		// wantHostNetwork means the health listener binds to the node's loopback address.
-		wantHostNetwork bool
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
 		want string
 	}{
@@ -2048,16 +2044,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			want:    "generated",
 		},
 		"4.10 on the host network": {
-			version:         "4.10.0",
-			hostNetwork:     true,
-			wantHostNetwork: true,
-			want:            "generated",
-		},
-		"4.10 on the host network for a loopback host engine in exporterConfig": {
-			version:         "4.10.0",
-			exporterConfig:  `{"sources":{"dcgm":{"hostengine":"localhost:5555"}}}`,
-			wantHostNetwork: true,
-			want:            "generated",
+			version:     "4.10.0",
+			hostNetwork: true,
+			want:        "generated",
 		},
 		"4.10 refuses a user ConfigMap": {
 			version:  "4.10.0",
@@ -2147,7 +2136,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.True(t, metav1.IsControlledBy(actual, cp), "the ClusterPolicy must control the ConfigMap")
-			if test.wantHostNetwork {
+			if test.hostNetwork {
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health: 127.0.0.1:9401")
 			}
 

@@ -19,9 +19,7 @@ package dcgmexporter
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -41,18 +39,10 @@ func CheckLegacyImageConfig(spec *gpuv1.DCGMExporterSpec) error {
 	return fmt.Errorf("%s needs DCGM Exporter 4.10 or later; remove it or use a newer exporter image", exporterConfigField)
 }
 
-// HostEngineIsLoopback reports whether exporterConfig points the exporter at a DCGM host
-// engine on the node's loopback address, which it can reach only on the node network.
-func HostEngineIsLoopback(spec *gpuv1.DCGMExporterSpec) bool {
-	// RenderConfig reports a parse error.
-	exporterConfig, _ := parseExporterConfig(spec)
-	hostEngine, _ := lookup(exporterConfig, "sources", "dcgm", "hostengine").(string)
-	return strings.HasPrefix(hostEngine, "localhost") || strings.HasPrefix(hostEngine, "127.0.0.1")
-}
-
 // ExporterConfigEnablesPodMetadata reports whether exporterConfig turns on pod UID or pod
 // label enrichment, which needs read access to Pods.
 func ExporterConfigEnablesPodMetadata(spec *gpuv1.DCGMExporterSpec) bool {
+	// RenderConfig reports a parse error.
 	exporterConfig, _ := parseExporterConfig(spec)
 	podUID, _ := lookup(exporterConfig, "sources", "kubernetes", "pod_uid").(bool)
 	podLabels, _ := lookup(exporterConfig, "sources", "kubernetes", "pod_labels", "enabled").(bool)
@@ -67,48 +57,33 @@ func parseExporterConfig(spec *gpuv1.DCGMExporterSpec) (map[string]any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(spec.ExporterConfig.Raw))
 	// Keep numbers as written instead of turning them into floats.
 	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	var exporterConfig map[string]any
+	if err := decoder.Decode(&exporterConfig); err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", exporterConfigField, err)
-	}
-	if value == nil {
-		return nil, nil
-	}
-	exporterConfig, ok := value.(map[string]any)
-	if !ok {
-		return nil, errors.New(exporterConfigField + " must be a YAML mapping")
 	}
 	return exporterConfig, nil
 }
 
-// mergeConfig merges overlay into config. Maps merge by key; lists and other values
-// replace the generated value, and null removes it.
+// mergeConfig merges overlay into config. Maps merge by key, and lists and other values
+// replace the value in config.
 func mergeConfig(config, overlay map[string]any) {
 	for key, value := range overlay {
-		overlayMap, overlayIsMap := value.(map[string]any)
-		configMap, configIsMap := config[key].(map[string]any)
-		switch {
-		case value == nil:
-			delete(config, key)
-		case overlayIsMap && configIsMap:
-			mergeConfig(configMap, overlayMap)
+		switch value := value.(type) {
+		case nil:
+			// Helm upgrades and kubectl apply send null to delete a key, so an overlay
+			// rarely keeps one. Treat it as no change rather than writing null.
+		case map[string]any:
+			target, ok := config[key].(map[string]any)
+			if !ok {
+				// Build the map through mergeConfig so nested nulls are left out too.
+				target = map[string]any{}
+				config[key] = target
+			}
+			mergeConfig(target, value)
 		default:
 			config[key] = value
 		}
 	}
-}
-
-// setValue sets the value at path, replacing anything on the way that is not a map.
-func setValue(config map[string]any, value any, path ...string) {
-	for _, key := range path[:len(path)-1] {
-		next, ok := config[key].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			config[key] = next
-		}
-		config = next
-	}
-	config[path[len(path)-1]] = value
 }
 
 // lookup returns the value at path, or nil if it is missing.

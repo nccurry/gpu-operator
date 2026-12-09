@@ -118,10 +118,13 @@ func TestRenderConfig(t *testing.T) {
 				}
 			},
 		},
-		"exporter YAML null removes a generated value": {
+		"exporter YAML null leaves the generated value": {
 			options:        RenderOptions{HostEngine: "nvidia-dcgm:5555"},
-			exporterConfig: `{sources: null}`,
-			update:         func(map[string]any) {},
+			exporterConfig: `{sources: null, observability: {logs: null, metrics: {enabled: true}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"dcgm": map[string]any{"hostengine": "nvidia-dcgm:5555"}}
+				config["observability"] = map[string]any{"metrics": map[string]any{"enabled": true}}
+			},
 		},
 		"exporter YAML can't change the Operator's keys": {
 			options: RenderOptions{HostNetwork: true},
@@ -133,9 +136,9 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"exporter YAML that replaces the Operator's maps": {
-			exporterConfig: `{server: ":9999", outputs: {prometheus: null}}`,
+			exporterConfig: `{server: ":9999", outputs: {prometheus: "off"}}`,
 			update: func(config map[string]any) {
-				config["outputs"] = map[string]any{"prometheus": map[string]any{"listen": ":9400"}}
+				config["outputs"] = map[string]any{"prometheus": map[string]any{"type": "prometheus", "listen": ":9400"}}
 			},
 		},
 	}
@@ -180,27 +183,12 @@ func TestExporterConfigChecks(t *testing.T) {
 		exporterConfig  string
 		wantErr         string
 		wantLegacyErr   bool
-		wantLoopback    bool
 		wantPodMetadata bool
 	}{
 		"not set": {},
 		"empty":   {exporterConfig: "{}"},
 		"logs only": {
 			exporterConfig: "{observability: {logs: {format: json}}}",
-			wantLegacyErr:  true,
-		},
-		"localhost host engine": {
-			exporterConfig: `{sources: {dcgm: {hostengine: "localhost:5555"}}}`,
-			wantLegacyErr:  true,
-			wantLoopback:   true,
-		},
-		"127.0.0.1 host engine": {
-			exporterConfig: `{sources: {dcgm: {hostengine: "127.0.0.1:5555"}}}`,
-			wantLegacyErr:  true,
-			wantLoopback:   true,
-		},
-		"remote host engine": {
-			exporterConfig: `{sources: {dcgm: {hostengine: "nvidia-dcgm:5555"}}}`,
 			wantLegacyErr:  true,
 		},
 		"pod UID": {
@@ -219,7 +207,7 @@ func TestExporterConfigChecks(t *testing.T) {
 		},
 		"not a mapping": {
 			exporterConfig: "[a, b]",
-			wantErr:        "spec.dcgmExporter.exporterConfig must be a YAML mapping",
+			wantErr:        "failed to read spec.dcgmExporter.exporterConfig: json: cannot unmarshal array",
 		},
 	}
 
@@ -231,8 +219,8 @@ func TestExporterConfigChecks(t *testing.T) {
 			legacyErr := CheckLegacyImageConfig(spec)
 			switch {
 			case test.wantErr != "":
-				require.EqualError(t, err, test.wantErr)
-				require.EqualError(t, legacyErr, test.wantErr)
+				require.ErrorContains(t, err, test.wantErr)
+				require.ErrorContains(t, legacyErr, test.wantErr)
 			case test.wantLegacyErr:
 				require.NoError(t, err)
 				require.EqualError(t, legacyErr, "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later; "+
@@ -241,7 +229,6 @@ func TestExporterConfigChecks(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, legacyErr)
 			}
-			require.Equal(t, test.wantLoopback, HostEngineIsLoopback(spec))
 			require.Equal(t, test.wantPodMetadata, ExporterConfigEnablesPodMetadata(spec))
 		})
 	}

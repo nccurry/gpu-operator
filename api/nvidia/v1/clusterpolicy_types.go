@@ -1057,8 +1057,9 @@ type DCGMExporterSpec struct {
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
 
 	// Optional: DCGM Exporter YAML config that the Operator merges over the config it
-	// generates. Requires DCGM Exporter 4.10 or later. Exporter env vars and args
-	// override it.
+	// generates. The Operator keeps its own version, server.listen_health and
+	// outputs.prometheus type and listen. Requires DCGM Exporter 4.10 or later; with an
+	// older image the reconcile fails. Exporter env vars and args override it.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields

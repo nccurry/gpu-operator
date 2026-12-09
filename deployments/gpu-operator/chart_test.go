@@ -46,23 +46,30 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
-// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
-func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+// helmTemplate renders the chart in the gpu-operator namespace and returns its YAML documents.
+// It reports DRA as served, which only the GPUCluster checks read.
+func helmTemplate(t *testing.T, values string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator", "--values", "-")
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+		"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
 	cmd.Stdin = strings.NewReader(values)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	require.NoError(t, err, stderr.String())
+	return strings.Split(string(out), "\n---\n")
+}
 
+// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
+func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+	t.Helper()
 	var deployment *appsv1.Deployment
 	var pdb *policyv1.PodDisruptionBudget
-	for doc := range strings.SplitSeq(string(out), "\n---\n") {
+	for _, doc := range helmTemplate(t, values) {
 		var meta metav1.PartialObjectMetadata
 		require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
 		if meta.Name != "gpu-operator" {
@@ -186,10 +193,6 @@ operator:
 // TestDCGMExporterConfigSplit checks that dcgmExporter.config keeps name, create and data
 // for the custom CSV and passes every other key to the exporterConfig field.
 func TestDCGMExporterConfigSplit(t *testing.T) {
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm binary not found in PATH")
-	}
-
 	csvValues := "name: custom-metrics\n    create: true\n    data: DCGM_FI_DEV_GPU_TEMP, gauge, temperature"
 	overlayValues := "observability: {logs: {format: json}}"
 	csvConfig := map[string]any{"name": "custom-metrics"}
@@ -223,17 +226,9 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 					values += "dcgmExporter:\n  config:\n    " + tc.config + "\n"
 				}
 
-				cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
-					"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
-				cmd.Stdin = strings.NewReader(values)
-				var stderr strings.Builder
-				cmd.Stderr = &stderr
-				out, err := cmd.Output()
-				require.NoError(t, err, stderr.String())
-
 				var exporter map[string]any
 				csvConfigMaps := 0
-				for doc := range strings.SplitSeq(string(out), "\n---\n") {
+				for _, doc := range helmTemplate(t, values) {
 					var object struct {
 						metav1.TypeMeta
 						Metadata metav1.ObjectMeta `json:"metadata"`

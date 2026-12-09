@@ -1745,7 +1745,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 	// set hostNetwork if specified for DCGM Exporter (if it is already enabled above,
 	// do not touch the value)
-	if dcgmExporterHostNetwork(config) {
+	if config.DCGMExporter.IsHostNetworkEnabled() {
 		obj.Spec.Template.Spec.HostNetwork = true
 		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 	}
@@ -1911,7 +1911,7 @@ func transformDCGMExporterConfigFile(obj *appsv1.DaemonSet, config *gpuv1.Cluste
 	})
 	// Keep the probe timing from the asset and change only the endpoint.
 	host := ""
-	if dcgmExporterHostNetwork(config) {
+	if podSpec.HostNetwork {
 		host = "127.0.0.1"
 	}
 	for _, check := range []struct {
@@ -1934,18 +1934,11 @@ func transformDCGMExporterConfigFile(obj *appsv1.DaemonSet, config *gpuv1.Cluste
 // dcgmExporterConfig renders the generated exporter config for a ClusterPolicy. The
 // ConfigMap sync and the config hash annotation both call it, so they always agree.
 func dcgmExporterConfig(config *gpuv1.ClusterPolicySpec) ([]byte, error) {
-	options := dcgmexporter.RenderOptions{HostNetwork: dcgmExporterHostNetwork(config)}
+	options := dcgmexporter.RenderOptions{HostNetwork: config.DCGMExporter.IsHostNetworkEnabled()}
 	if config.DCGM.IsEnabled() {
 		options.HostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
 	return dcgmexporter.RenderConfig(&config.DCGMExporter, options)
-}
-
-// dcgmExporterHostNetwork reports whether an exporter that reads the generated config runs
-// on the node network: when the user asks for it, or to reach a DCGM host engine that
-// exporterConfig puts on the node's localhost.
-func dcgmExporterHostNetwork(config *gpuv1.ClusterPolicySpec) bool {
-	return config.DCGMExporter.IsHostNetworkEnabled() || dcgmexporter.HostEngineIsLoopback(&config.DCGMExporter)
 }
 
 // dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes
