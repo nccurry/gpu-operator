@@ -922,8 +922,12 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 		t.Fatalf("error in test setup: %v", err)
 	}
 
-	// add manifests
-	addState(&clusterPolicyController, manifestFile)
+	// Register the same controls the production state uses.
+	if component == "DCGMExporter" {
+		addDCGMExporterState(&clusterPolicyController, manifestFile, clusterPolicyController.client)
+	} else {
+		addState(&clusterPolicyController, manifestFile)
+	}
 
 	// create resources
 	_, err = clusterPolicyController.step()
@@ -2105,7 +2109,7 @@ func TestDCGMExporterReconcileImageRollback(t *testing.T) {
 		logger:            ctrl.Log.WithName("test"),
 	}
 
-	_, err := DaemonSet(controller)
+	_, err := reconcileDaemonSet(controller, transformDCGMExporterForTest)
 	require.NoError(t, err)
 	key := types.NamespacedName{Namespace: namespace, Name: name}
 	current := &appsv1.DaemonSet{}
@@ -2120,7 +2124,7 @@ func TestDCGMExporterReconcileImageRollback(t *testing.T) {
 	require.Equal(t, dcgmexporter.ConfigFilePath, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
 
 	policy.Spec.DCGMExporter.Version = "4.9.0"
-	_, err = DaemonSet(controller)
+	_, err = reconcileDaemonSet(controller, transformDCGMExporterForTest)
 	require.NoError(t, err)
 	rolledBack := &appsv1.DaemonSet{}
 	require.NoError(t, client.Get(t.Context(), key, rolledBack))
@@ -2446,181 +2450,161 @@ func TestServiceMonitor(t *testing.T) {
 
 // TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet checks that a bad ConfigMap leaves
 // the running exporter in place.
-func TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet(t *testing.T) {
-	const operatorNamespace = "operator"
-	clusterPolicy := &gpuv1.ClusterPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
-		Spec: gpuv1.ClusterPolicySpec{
-			DCGMExporter: gpuv1.DCGMExporterSpec{
-				Enabled:    new(true),
-				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
-				Config: referencedExporterConfig("mutable-exporter-config", "exporter.yaml"),
-			},
-		},
-	}
-
-	previous := &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter", Namespace: operatorNamespace},
-		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "dcgm-exporter", Image: "previous-valid-image"}},
-		}}},
-	}
-
-	immutable := false
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "mutable-exporter-config", Namespace: operatorNamespace},
-		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": "invalid native revision"},
-	}
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
-	require.NoError(t, gpuv1.AddToScheme(scheme))
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(previous, configMap).Build()
-	controller := ClusterPolicyController{
-		client:            k8sClient,
-		ctx:               context.Background(),
-		singleton:         clusterPolicy,
-		scheme:            scheme,
-		operatorNamespace: operatorNamespace,
-		resources: []Resources{{DaemonSet: appsv1.DaemonSet{
-			ObjectMeta: metav1.ObjectMeta{Name: previous.Name},
-			Spec:       previous.Spec,
-		}}},
-		stateNames:  []string{"state-dcgm-exporter"},
-		hasGPUNodes: true,
-		runtime:     gpuv1.Containerd,
-		logger:      ctrl.Log.WithName("test"),
-	}
-
-	state, err := DaemonSet(controller)
-	require.ErrorContains(t, err, "must be immutable")
-	require.Equal(t, gpuv1.NotReady, state)
-
-	retained := &appsv1.DaemonSet{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(previous), retained))
-	require.Equal(t, previous, retained)
-}
-
-// TestDCGMExporterConfigMapPodReadAccess checks that valid config changes grant or remove Pod reads
-// and invalid changes preserve the existing grants.
+// TestDCGMExporterConfigMapPodReadAccess checks that the registered state uses one config for
+// the DaemonSet and Pod grants, and preserves all three resources when config is rejected.
 func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
-	const operatorNamespace = "operator"
-	const configYAML = "sources: {kubernetes: {pod_uid: true}}"
+	const namespace = "operator"
+	const key = "exporter.yaml"
 
-	immutable := true
 	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: operatorNamespace},
-		Immutable:  &immutable,
-		Data:       map[string]string{"exporter.yaml": configYAML},
+		ObjectMeta: metav1.ObjectMeta{Name: "exporter-config-v1", Namespace: namespace},
+		Immutable:  new(true),
+		Data:       map[string]string{key: "sources: {kubernetes: {pod_uid: true}}"},
 	}
-	role := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "nvidia-dcgm-exporter-read-pods",
-			Namespace: operatorNamespace,
-			Labels:    map[string]string{"app": "nvidia-dcgm-exporter"},
-		},
-		Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{""},
-			Resources: []string{"pods"},
-			Verbs:     []string{"get", "list", "watch"},
-		}},
-	}
-	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "nvidia-dcgm-exporter-read-pods",
-			Namespace: operatorNamespace,
-			Labels:    map[string]string{"app": "nvidia-dcgm-exporter"},
-		},
-		RoleRef: rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "ClusterRole",
-			Name:     "nvidia-dcgm-exporter-read-pods",
-		},
-		Subjects: []rbacv1.Subject{{
-			Kind:      "ServiceAccount",
-			Name:      "nvidia-dcgm-exporter",
-			Namespace: operatorNamespace,
-		}},
-	}
-	clusterPolicy := &gpuv1.ClusterPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
-		Spec: gpuv1.ClusterPolicySpec{DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)}, DCGMExporter: gpuv1.DCGMExporterSpec{
-			Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
-			Config: referencedExporterConfig(configMap.Name, "exporter.yaml"),
-		}},
-	}
+	mutableConfig := configMap.DeepCopy()
+	mutableConfig.Name = "mutable-exporter-config"
+	mutableConfig.Immutable = new(false)
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, rbacv1.AddToScheme(scheme))
-	require.NoError(t, gpuv1.AddToScheme(scheme))
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
+	policy := getDCGMExporterTestInput("default")
+	policy.Spec.DCGMExporter.Config = referencedExporterConfig(configMap.Name, key)
+
+	testScheme := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(testScheme))
+	require.NoError(t, apiextensionsv1.AddToScheme(testScheme))
+	require.NoError(t, gpuv1.AddToScheme(testScheme))
+
+	// Only the direct reader sees these ConfigMaps. Count reads to catch repeated resolution.
+	var configReads int
+	configReader := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(configMap, mutableConfig).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				configReads++
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(testScheme).Build()
 	controller := ClusterPolicyController{
 		client:            k8sClient,
-		ctx:               context.Background(),
-		singleton:         clusterPolicy,
-		scheme:            scheme,
-		operatorNamespace: operatorNamespace,
-		resources: []Resources{{
-			ClusterRole:        *role.DeepCopy(),
-			ClusterRoleBinding: *binding.DeepCopy(),
-		}},
-		stateNames: []string{"state-dcgm-exporter"},
-		logger:     ctrl.Log.WithName("test"),
+		ctx:               t.Context(),
+		singleton:         policy,
+		scheme:            testScheme,
+		operatorNamespace: namespace,
+		hasGPUNodes:       true,
+		runtime:           gpuv1.Containerd,
+		logger:            ctrl.Log.WithName("test"),
+	}
+	addDCGMExporterState(&controller, filepath.Join(cfg.root, dcgmExporterAssetsPath), configReader)
+
+	daemonSetKey := client.ObjectKey{Name: "nvidia-dcgm-exporter", Namespace: namespace}
+	roleKey := client.ObjectKey{Name: dcgmExporterReadPodsRole, Namespace: namespace}
+	reconcile := func() (gpuv1.State, error) {
+		controller.idx = 0
+		return controller.step()
 	}
 
-	roleKey := client.ObjectKeyFromObject(role)
-	bindingKey := client.ObjectKeyFromObject(binding)
-	reconcileRBAC := func(t *testing.T, wantState gpuv1.State, wantError string) {
-		t.Helper()
-		for _, reconcile := range []func(ClusterPolicyController) (gpuv1.State, error){ClusterRole, ClusterRoleBinding} {
-			state, err := reconcile(controller)
-			if wantError != "" {
-				require.ErrorContains(t, err, wantError)
-			} else {
-				require.NoError(t, err)
+	// Enabling Pod UID updates the DaemonSet and grants access from one read.
+	_, err := reconcile()
+	require.NoError(t, err)
+	require.Equal(t, 1, configReads)
+
+	daemonSet := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(t.Context(), daemonSetKey, daemonSet))
+	require.Equal(t, new(true), daemonSet.Spec.Template.Spec.AutomountServiceAccountToken)
+	require.Contains(t, daemonSet.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "pod_uid: true")
+
+	role := &rbacv1.ClusterRole{}
+	require.NoError(t, k8sClient.Get(t.Context(), roleKey, role))
+	require.Equal(t, []rbacv1.PolicyRule{{
+		APIGroups: []string{""},
+		Resources: []string{"pods"},
+		Verbs:     []string{"get", "list", "watch"},
+	}}, role.Rules)
+
+	binding := &rbacv1.ClusterRoleBinding{}
+	require.NoError(t, k8sClient.Get(t.Context(), roleKey, binding))
+	require.Equal(t, rbacv1.RoleRef{
+		APIGroup: rbacv1.GroupName,
+		Kind:     "ClusterRole",
+		Name:     role.Name,
+	}, binding.RoleRef)
+	require.Equal(t, []rbacv1.Subject{{
+		Kind:      "ServiceAccount",
+		Name:      daemonSet.Spec.Template.Spec.ServiceAccountName,
+		Namespace: namespace,
+	}}, binding.Subjects)
+
+	// Each rejected change must preserve the objects from the last successful reconcile.
+	for name, change := range map[string]struct {
+		apply func(*gpuv1.ClusterPolicySpec)
+		err   string
+	}{
+		"mutable ConfigMap": {
+			func(spec *gpuv1.ClusterPolicySpec) {
+				spec.DCGMExporter.Config = referencedExporterConfig(mutableConfig.Name, key)
+			},
+			"must be immutable",
+		},
+		"DRA override": {
+			func(spec *gpuv1.ClusterPolicySpec) {
+				spec.DCGMExporter.Config = nil
+				spec.DCGMExporter.Args = []string{"--kubernetes-enable-dra"}
+			},
+			"require the GPUCluster DRA exporter",
+		},
+		"invalid annotation": {
+			func(spec *gpuv1.ClusterPolicySpec) {
+				spec.Daemonsets.Annotations = map[string]string{"invalid key": "value"}
+			},
+			"invalid key",
+		},
+		"reserved annotation": {
+			func(spec *gpuv1.ClusterPolicySpec) {
+				spec.Daemonsets.Annotations = map[string]string{dcgmexporter.ConfigAnnotation: "reserved"}
+			},
+			"reserved",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := policy.Spec.DeepCopy()
+			t.Cleanup(func() { policy.Spec = *spec })
+			change.apply(&policy.Spec)
+
+			state, err := reconcile()
+			require.ErrorContains(t, err, change.err)
+			require.Equal(t, gpuv1.NotReady, state)
+			require.Zero(t, controller.idx)
+
+			for _, resource := range []struct{ before, after client.Object }{
+				{daemonSet, &appsv1.DaemonSet{}},
+				{role, &rbacv1.ClusterRole{}},
+				{binding, &rbacv1.ClusterRoleBinding{}},
+			} {
+				require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(resource.before), resource.after))
+				require.Equal(t, resource.before, resource.after)
 			}
-			require.Equal(t, wantState, state)
-		}
-	}
-	requireAccess := func(t *testing.T) {
-		t.Helper()
-		foundRole := &rbacv1.ClusterRole{}
-		require.NoError(t, k8sClient.Get(t.Context(), roleKey, foundRole))
-		require.Equal(t, role.Rules, foundRole.Rules)
-
-		foundBinding := &rbacv1.ClusterRoleBinding{}
-		require.NoError(t, k8sClient.Get(t.Context(), bindingKey, foundBinding))
-		require.Equal(t, binding.RoleRef, foundBinding.RoleRef)
-		require.Equal(t, binding.Subjects, foundBinding.Subjects)
+		})
 	}
 
-	// Enabling Pod UID from the referenced ConfigMap creates the role and binding.
-	reconcileRBAC(t, gpuv1.Ready, "")
-	requireAccess(t)
-
-	// An invalid update leaves the previously granted access in place.
-	clusterPolicy.Spec.DCGMExporter.Config = nil
-	clusterPolicy.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-dra"}
-	reconcileRBAC(t, gpuv1.NotReady, "require the GPUCluster DRA exporter")
-	requireAccess(t)
-
-	clusterPolicy.Spec.DCGMExporter.Args = nil
-	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{"invalid key": "value"}
-	reconcileRBAC(t, gpuv1.NotReady, "invalid key")
-	requireAccess(t)
-
-	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{dcgmexporter.ConfigAnnotation: "reserved"}
-	reconcileRBAC(t, gpuv1.NotReady, "reserved")
-	requireAccess(t)
-
-	// Applying valid configuration with Pod metadata off removes both grants.
-	clusterPolicy.Spec.Daemonsets.Annotations = nil
-	reconcileRBAC(t, gpuv1.Disabled, "")
+	// Removing the feature removes both grants and updates the same workload template.
+	policy.Spec.DCGMExporter.Config = nil
+	_, err = reconcile()
+	require.NoError(t, err)
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), roleKey, &rbacv1.ClusterRole{})))
-	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), bindingKey, &rbacv1.ClusterRoleBinding{})))
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), roleKey, &rbacv1.ClusterRoleBinding{})))
+
+	updated := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(t.Context(), daemonSetKey, updated))
+	require.Equal(t, new(false), updated.Spec.Template.Spec.AutomountServiceAccountToken)
+	require.NotContains(t, updated.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation], "pod_uid: true")
+
+	// Disabling the state cleans up the workload even when its config cannot be used.
+	policy.Spec.DCGMExporter.Config = referencedExporterConfig(mutableConfig.Name, key)
+	policy.Spec.DCGMExporter.Enabled = new(false)
+	readsBeforeDisable := configReads
+	_, err = reconcile()
+	require.NoError(t, err)
+	require.Equal(t, readsBeforeDisable, configReads)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), daemonSetKey, &appsv1.DaemonSet{})))
 }
 
 // TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation checks that a global Pod annotation
@@ -2663,7 +2647,7 @@ func TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation(t *testing.T) 
 		runtime:           gpuv1.Containerd,
 	}
 
-	err := preProcessDaemonSet(daemonSet, controller)
+	err := preProcessDaemonSet(daemonSet, controller, transformDCGMExporterForTest)
 	require.ErrorContains(t, err, "reserved")
 }
 

@@ -35,33 +35,11 @@ type Manager interface {
 }
 
 type stateManager struct {
-	crdKind   string
-	states    []State
-	client    client.Client
-	namespace string
+	crdKind string
+	states  []State
 }
 
 var _ Manager = (*stateManager)(nil)
-
-func NewManager(
-	crdKind, namespace string,
-	k8sClient client.Client,
-	apiReader client.Reader,
-	scheme *runtime.Scheme,
-) (Manager, error) {
-	states, err := newStates(crdKind, namespace, k8sClient, apiReader, scheme)
-	if err != nil {
-		return nil, fmt.Errorf("failed to add states: %v", err)
-	}
-
-	manager := &stateManager{
-		crdKind:   crdKind,
-		namespace: namespace,
-		states:    states,
-		client:    k8sClient,
-	}
-	return manager, nil
-}
 
 func (m *stateManager) GetWatchSources(ctrlManager ctrlManager) []SyncingSource {
 	sourceMap := make(map[string]SyncingSource)
@@ -120,39 +98,22 @@ func (m *stateManager) SyncState(ctx context.Context, customResource any, infoCa
 	return managerResult
 }
 
-func newStates(
-	crdKind, namespace string,
-	k8sClient client.Client,
-	apiReader client.Reader,
-	scheme *runtime.Scheme,
-) ([]State, error) {
-	switch crdKind {
-	case nvidiav1alpha1.NVIDIADriverCRDName:
-		return newNVIDIADriverStates(k8sClient, namespace, scheme)
-	case nvidiav1alpha1.GPUClusterCRDName:
-		return newGPUClusterStates(k8sClient, apiReader, namespace, scheme)
-	default:
-		break
-	}
-	return nil, fmt.Errorf("unsupported CRD for state manager factory: %s", crdKind)
-}
-
-func newNVIDIADriverStates(k8sClient client.Client, namespace string, scheme *runtime.Scheme) ([]State, error) {
+// NewNVIDIADriverManager registers the driver state for NVIDIADriver.
+func NewNVIDIADriverManager(namespace string, k8sClient client.Client, scheme *runtime.Scheme) (Manager, error) {
 	driverState, err := NewStateDriver(k8sClient, namespace, scheme, "/opt/gpu-operator/manifests/state-driver")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create NVIDIA driver state: %v", err)
+		return nil, fmt.Errorf("failed to create NVIDIA driver state: %w", err)
 	}
-
-	return []State{driverState}, nil
+	return &stateManager{crdKind: nvidiav1alpha1.NVIDIADriverCRDName, states: []State{driverState}}, nil
 }
 
-// newGPUClusterStates returns the states reconciled for a GPUCluster.
-func newGPUClusterStates(
+// NewGPUClusterManager registers GPUCluster states and gives the exporter its direct API reader.
+func NewGPUClusterManager(
+	namespace string,
 	k8sClient client.Client,
 	exporterConfigReader client.Reader,
-	namespace string,
 	scheme *runtime.Scheme,
-) ([]State, error) {
+) (Manager, error) {
 	operands := []struct {
 		name        string
 		manifestDir string
@@ -174,9 +135,9 @@ func newGPUClusterStates(
 	for _, operand := range operands {
 		state, err := operand.newState(k8sClient, namespace, scheme, operand.manifestDir)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create %s state: %v", operand.name, err)
+			return nil, fmt.Errorf("failed to create %s state: %w", operand.name, err)
 		}
 		states = append(states, state)
 	}
-	return states, nil
+	return &stateManager{crdKind: nvidiav1alpha1.GPUClusterCRDName, states: states}, nil
 }

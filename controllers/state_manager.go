@@ -36,7 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
-	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -226,19 +225,43 @@ type ClusterPolicyController struct {
 	hasGPUNodes      bool
 	hasNFDLabels     bool
 	sandboxEnabled   bool
-
-	exporterConfigReader client.Reader
-	exporterConfig       *dcgmexporter.ResolvedConfig
-	exporterWarnings     *dcgmexporter.WarningLog
 }
 
 func addState(n *ClusterPolicyController, path string) {
-	// TODO check for path
-	res, ctrl := addResourcesControls(n, path)
+	resources, controls := addResourcesControls(n, path)
+	n.registerState(path, resources, func(n ClusterPolicyController) (gpuv1.State, error) {
+		return reconcileResources(n, controls, nil)
+	})
+}
 
-	n.controls = append(n.controls, ctrl)
-	n.resources = append(n.resources, res)
+// registerState keeps the state callback, assets, and name at the same index.
+func (n *ClusterPolicyController) registerState(path string, resources Resources, reconcile controlFunc) {
+	n.controls = append(n.controls, reconcile)
+	n.resources = append(n.resources, resources)
 	n.stateNames = append(n.stateNames, filepath.Base(path))
+}
+
+// reconcileResources applies controls in manifest order and tracks whether all are ready.
+func reconcileResources(
+	n ClusterPolicyController,
+	controls []resourceControl,
+	overrides map[string]controlFunc,
+) (gpuv1.State, error) {
+	result := gpuv1.Ready
+	for _, control := range controls {
+		run := control.run
+		if override := overrides[control.kind]; override != nil {
+			run = override
+		}
+		state, err := run(n)
+		if err != nil {
+			return state, err
+		}
+		if state != gpuv1.Ready {
+			result = state
+		}
+	}
+	return result, nil
 }
 
 // OpenshiftVersion fetches OCP version
@@ -781,7 +804,6 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 	n.idx = 0
 	n.logger = log.FromContext(ctx)
 	n.client = reconciler.Client
-	n.exporterConfigReader = reconciler.exporterConfigReader
 	n.scheme = reconciler.Scheme
 
 	if len(n.controls) == 0 {
@@ -816,7 +838,7 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 		addState(n, "/opt/gpu-operator/state-device-plugin")
 		addState(n, "/opt/gpu-operator/state-mps-control-daemon")
 		addState(n, "/opt/gpu-operator/state-dcgm")
-		addState(n, "/opt/gpu-operator/state-dcgm-exporter")
+		addDCGMExporterState(n, "/opt/gpu-operator/state-dcgm-exporter", reconciler.apiReader)
 		addState(n, "/opt/gpu-operator/gpu-feature-discovery")
 		addState(n, "/opt/gpu-operator/state-mig-manager")
 		addState(n, "/opt/gpu-operator/state-node-status-exporter")
@@ -957,8 +979,6 @@ func (n *ClusterPolicyController) initOCPParams() error {
 }
 
 func (n *ClusterPolicyController) step() (gpuv1.State, error) {
-	result := gpuv1.Ready
-
 	// Skip driver daemonset states if NVIDIADriver CRD is enabled
 	// TODO:
 	//   - Properly clean up any k8s object associated with 'state-driver'
@@ -979,36 +999,11 @@ func (n *ClusterPolicyController) step() (gpuv1.State, error) {
 		return gpuv1.Disabled, nil
 	}
 
-	controlsContext := *n
-	if n.stateNames[n.idx] == "state-dcgm-exporter" && n.isStateEnabled("state-dcgm-exporter") {
-		resolved, err := n.prepareClusterPolicyDCGMExporter()
-		if err != nil {
-			return gpuv1.NotReady, err
-		}
-
-		controlsContext.exporterConfig = &resolved
-
-		if n.exporterWarnings == nil {
-			n.exporterWarnings = &dcgmexporter.WarningLog{}
-		}
-		n.exporterWarnings.Log(n.logger, n.singleton, resolved.Warnings)
+	result, err := n.controls[n.idx](*n)
+	if err != nil {
+		return result, err
 	}
-
-	for _, fs := range n.controls[n.idx] {
-		stat, err := fs(controlsContext)
-		if err != nil {
-			return stat, err
-		}
-		// successfully deployed resource, now check if its ready
-		if stat != gpuv1.Ready {
-			// mark overall status of this component as not-ready and continue with other resources, while this becomes ready
-			result = stat
-		}
-	}
-
-	// move to next state
 	n.idx++
-
 	return result, nil
 }
 

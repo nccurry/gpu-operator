@@ -52,7 +52,6 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
-	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
@@ -328,7 +327,7 @@ var SubscriptionPathMap = map[string](MountPathToVolumeSource){
 	},
 }
 
-type controlFunc []func(n ClusterPolicyController) (gpuv1.State, error)
+type controlFunc func(n ClusterPolicyController) (gpuv1.State, error)
 
 // ServiceAccount creates ServiceAccount resource
 func ServiceAccount(n ClusterPolicyController) (gpuv1.State, error) {
@@ -376,72 +375,33 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 	})
 }
 
-const dcgmExporterReadPodsRole = "nvidia-dcgm-exporter-read-pods"
-
-// exporterRBACEnabled shares the Pod access decision between the Pod and both RBAC resources.
-func exporterRBACEnabled(name string, n ClusterPolicyController) (bool, error) {
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		return false, nil
-	}
-	if name != dcgmExporterReadPodsRole {
-		return true, nil
-	}
-	if n.exporterConfig != nil {
-		return n.exporterConfig.ReadPods, nil
-	}
-
-	resolved, err := n.prepareClusterPolicyDCGMExporter()
-	return resolved.ReadPods, err
-}
-
-// prepareClusterPolicyDCGMExporter validates the final Pod annotations before touching permissions.
-func (n ClusterPolicyController) prepareClusterPolicyDCGMExporter() (dcgmexporter.ResolvedConfig, error) {
-	config := &n.singleton.Spec
-	image, err := gpuv1.ImagePath(&config.DCGMExporter)
-	if err != nil {
-		return dcgmexporter.ResolvedConfig{}, err
-	}
-	resolved, err := resolveClusterPolicyExporter(image, config, n)
-	if err != nil || resolved.ConfigVolume == nil {
-		return resolved, err
-	}
-
-	template := &n.resources[n.idx].DaemonSet.Spec.Template
-	containerName := "nvidia-dcgm-exporter"
-	if len(template.Spec.Containers) > 0 {
-		containerName = template.Spec.Containers[0].Name
-	}
-	annotations := exporterPodAnnotations(template.ObjectMeta, config, containerName)
-	return resolved, dcgmexporter.ValidateConfigAnnotation(resolved.ConfigYAML, annotations)
-}
-
 // ClusterRole creates ClusterRole resource
 func ClusterRole(n ClusterPolicyController) (gpuv1.State, error) {
-	state := n.idx
-	obj := n.resources[state].ClusterRole.DeepCopy()
+	return reconcileClusterRole(n, n.isStateEnabled(n.stateNames[n.idx]))
+}
+
+// reconcileClusterRole applies the role with the state or operand's access decision.
+func reconcileClusterRole(n ClusterPolicyController, enabled bool) (gpuv1.State, error) {
+	obj := n.resources[n.idx].ClusterRole.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	enabled, err := exporterRBACEnabled(obj.Name, n)
-	if err != nil {
-		return gpuv1.NotReady, err
-	}
 	return n.syncObjectState(obj, &rbacv1.ClusterRole{}, objsync.Options{EnsureAbsent: !enabled, UpToDate: objsync.ContentEqual})
 }
 
 // ClusterRoleBinding creates ClusterRoleBinding resource
 func ClusterRoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
-	state := n.idx
-	obj := n.resources[state].ClusterRoleBinding.DeepCopy()
+	return reconcileClusterRoleBinding(n, n.isStateEnabled(n.stateNames[n.idx]))
+}
+
+// reconcileClusterRoleBinding applies the binding with the state or operand's access decision.
+func reconcileClusterRoleBinding(n ClusterPolicyController, enabled bool) (gpuv1.State, error) {
+	obj := n.resources[n.idx].ClusterRoleBinding.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
 	for idx := range obj.Subjects {
 		obj.Subjects[idx].Namespace = n.operatorNamespace
 	}
 
-	enabled, err := exporterRBACEnabled(obj.Name, n)
-	if err != nil {
-		return gpuv1.NotReady, err
-	}
 	return n.syncObjectState(obj, &rbacv1.ClusterRoleBinding{}, objsync.Options{EnsureAbsent: !enabled, UpToDate: objsync.ContentEqual})
 }
 
@@ -573,31 +533,34 @@ func preprocessService(obj *corev1.Service, n ClusterPolicyController) error {
 	return nil
 }
 
-func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error {
+// daemonSetTransform applies operand settings between the common DaemonSet transforms.
+type daemonSetTransform func(*appsv1.DaemonSet, *gpuv1.ClusterPolicySpec, ClusterPolicyController) error
+
+func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController, transform daemonSetTransform) error {
 	logger := n.logger.WithValues("Daemonset", obj.Name)
 
-	transformations := map[string]func(*appsv1.DaemonSet, *gpuv1.ClusterPolicySpec, ClusterPolicyController) error{
-		"nvidia-driver-daemonset":                     TransformDriver,
-		"nvidia-vgpu-manager-daemonset":               TransformVGPUManager,
-		"nvidia-vgpu-device-manager":                  TransformVGPUDeviceManager,
-		"nvidia-vfio-manager":                         TransformVFIOManager,
-		"nvidia-container-toolkit-daemonset":          TransformToolkit,
-		"nvidia-device-plugin-daemonset":              TransformDevicePlugin,
-		"nvidia-device-plugin-mps-control-daemon":     TransformMPSControlDaemon,
-		"nvidia-sandbox-device-plugin-daemonset":      TransformSandboxDevicePlugin,
-		"nvidia-kata-sandbox-device-plugin-daemonset": TransformKataDevicePlugin,
-		"nvidia-dcgm":                                 TransformDCGM,
-		"nvidia-dcgm-exporter":                        TransformDCGMExporter,
-		"nvidia-node-status-exporter":                 TransformNodeStatusExporter,
-		"gpu-feature-discovery":                       TransformGPUDiscoveryPlugin,
-		"nvidia-mig-manager":                          TransformMIGManager,
-		"nvidia-operator-validator":                   TransformValidator,
-		"nvidia-sandbox-validator":                    TransformSandboxValidator,
-		"nvidia-cc-manager":                           TransformCCManager,
+	if transform == nil {
+		transformations := map[string]daemonSetTransform{
+			"nvidia-driver-daemonset":                     TransformDriver,
+			"nvidia-vgpu-manager-daemonset":               TransformVGPUManager,
+			"nvidia-vgpu-device-manager":                  TransformVGPUDeviceManager,
+			"nvidia-vfio-manager":                         TransformVFIOManager,
+			"nvidia-container-toolkit-daemonset":          TransformToolkit,
+			"nvidia-device-plugin-daemonset":              TransformDevicePlugin,
+			"nvidia-device-plugin-mps-control-daemon":     TransformMPSControlDaemon,
+			"nvidia-sandbox-device-plugin-daemonset":      TransformSandboxDevicePlugin,
+			"nvidia-kata-sandbox-device-plugin-daemonset": TransformKataDevicePlugin,
+			"nvidia-dcgm":                                 TransformDCGM,
+			"nvidia-node-status-exporter":                 TransformNodeStatusExporter,
+			"gpu-feature-discovery":                       TransformGPUDiscoveryPlugin,
+			"nvidia-mig-manager":                          TransformMIGManager,
+			"nvidia-operator-validator":                   TransformValidator,
+			"nvidia-sandbox-validator":                    TransformSandboxValidator,
+			"nvidia-cc-manager":                           TransformCCManager,
+		}
+		transform = transformations[obj.Name]
 	}
-
-	t, ok := transformations[obj.Name]
-	if !ok {
+	if transform == nil {
 		logger.Info("No transformation for Daemonset", "name", obj.Name)
 		return nil
 	}
@@ -616,7 +579,7 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 	transformForDriverInstallDir(obj, n.singleton.Spec.HostPaths.DriverInstallDir)
 
 	// apply per operand Daemonset config
-	err = t(obj, &n.singleton.Spec, n)
+	err = transform(obj, &n.singleton.Spec, n)
 	if err != nil {
 		logger.Error(err, "Failed to apply transformation", "resource", obj.Name)
 		return err
@@ -1670,159 +1633,6 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	applyHostNetworkConfig(&obj.Spec.Template.Spec, config.KataSandboxDevicePlugin.HostNetwork)
 
 	return nil
-}
-
-// resolveClusterPolicyExporter chooses the Operator-managed DCGM Service as the default.
-func resolveClusterPolicyExporter(image string, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) (dcgmexporter.ResolvedConfig, error) {
-	hostEngine := ""
-	if config.DCGM.IsEnabled() {
-		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
-	}
-	reader := n.exporterConfigReader
-	if reader == nil {
-		// Direct callers without a manager can supply a reader through the controller client.
-		reader = n.client
-	}
-	return dcgmexporter.ResolveExporterConfig(n.ctx, reader, n.operatorNamespace, image, &config.DCGMExporter, hostEngine, false)
-}
-
-// exporterPodAnnotations applies annotations in the same order for preflight and rendering.
-func exporterPodAnnotations(template metav1.ObjectMeta, config *gpuv1.ClusterPolicySpec, containerName string) map[string]string {
-	annotations := make(map[string]string, len(template.Annotations)+len(config.DCGMExporter.Annotations)+len(config.Daemonsets.Annotations)+1)
-	maps.Copy(annotations, template.Annotations)
-	maps.Copy(annotations, config.DCGMExporter.Annotations)
-	template.Annotations = annotations
-	setNRIPluginAnnotation(&template, &config.CDI, containerName)
-	maps.Copy(template.Annotations, config.Daemonsets.Annotations)
-	return template.Annotations
-}
-
-// TransformDCGMExporter transforms dcgm exporter daemonset with required config as per ClusterPolicy
-func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
-	if len(obj.Spec.Template.Spec.Containers) == 0 {
-		return fmt.Errorf("DCGM exporter DaemonSet %q has no containers", obj.Name)
-	}
-	container := &obj.Spec.Template.Spec.Containers[0]
-
-	image, err := gpuv1.ImagePath(&config.DCGMExporter)
-	if err != nil {
-		return err
-	}
-
-	resolvedConfig := n.exporterConfig
-	if resolvedConfig == nil {
-		config, err := resolveClusterPolicyExporter(image, config, n)
-		if err != nil {
-			return err
-		}
-		resolvedConfig = &config
-	}
-
-	// update validation container
-	err = transformValidationInitContainer(obj, config)
-	if err != nil {
-		return err
-	}
-
-	container.Image = image
-
-	// update image pull policy
-	container.ImagePullPolicy = gpuv1.ImagePullPolicy(config.DCGMExporter.ImagePullPolicy)
-	// set image pull secrets
-	if len(config.DCGMExporter.ImagePullSecrets) > 0 {
-		addPullSecrets(&obj.Spec.Template.Spec, config.DCGMExporter.ImagePullSecrets)
-	}
-
-	// set resource limits
-	if config.DCGMExporter.Resources != nil {
-		// apply resource limits to all containers
-		for i := range obj.Spec.Template.Spec.Containers {
-			obj.Spec.Template.Spec.Containers[i].Resources.Requests = config.DCGMExporter.Resources.Requests
-			obj.Spec.Template.Spec.Containers[i].Resources.Limits = config.DCGMExporter.Resources.Limits
-		}
-	}
-	// set arguments if specified for exporter container
-	if len(config.DCGMExporter.Args) > 0 {
-		container.Args = resolvedConfig.Args
-	}
-
-	// Keep cluster DNS available when the exporter uses the node network.
-	if resolvedConfig.Options.HostNetwork {
-		obj.Spec.Template.Spec.HostNetwork = true
-		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
-	} else {
-		obj.Spec.Template.Spec.HostNetwork = false
-		// Restore the Pod-network DNS policy after leaving the node network.
-		if obj.Spec.Template.Spec.DNSPolicy == corev1.DNSClusterFirstWithHostNet {
-			obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirst
-		}
-	}
-	resolvedConfig.ApplyContainerDefaults(container)
-
-	obj.Spec.Template.Annotations = exporterPodAnnotations(obj.Spec.Template.ObjectMeta, config, container.Name)
-	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
-
-	// set hostPID if specified for DCGM Exporter
-	if config.DCGMExporter.IsHostPIDEnabled() {
-		obj.Spec.Template.Spec.HostPID = true
-	}
-
-	// Mount the node directory that the exporter reads to label metrics with HPC job IDs.
-	if resolvedConfig.Options.HPCJobMappingDir != "" {
-		jobMappingDir := resolvedConfig.Options.HPCJobMappingDir
-
-		// add volumeMount to main container
-		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
-		container.VolumeMounts = append(container.VolumeMounts, jobMappingVolMount)
-
-		// add volume
-		jobMappingVolumeSource := corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: jobMappingDir,
-				Type: ptr.To(corev1.HostPathDirectoryOrCreate),
-			},
-		}
-		jobMappingVol := corev1.Volume{Name: "hpc-job-mapping", VolumeSource: jobMappingVolumeSource}
-		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, jobMappingVol)
-	}
-
-	// Ordinary attribution uses the mounted kubelet socket without an API token.
-	if resolvedConfig.ReadPods || resolvedConfig.ConfigMapData {
-		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
-	}
-
-	if volume, mount := resolvedConfig.MetricsConfigVolume(); volume != nil {
-		upsertPodVolume(&obj.Spec.Template.Spec, *volume)
-		upsertContainerVolumeMount(container, *mount)
-	}
-
-	// The generated config file is projected from the Pod annotation.
-	if resolvedConfig.ConfigVolume != nil {
-		upsertPodVolume(&obj.Spec.Template.Spec, *resolvedConfig.ConfigVolume)
-		upsertContainerVolumeMount(container, *resolvedConfig.ConfigVolumeMount)
-	}
-
-	const podResourcesVolume = "pod-gpu-resources"
-	kubeletRootDir := config.HostPaths.KubeletRootDir
-	// Change the host path only so the exporter keeps its usual socket path.
-	if len(kubeletRootDir) > 0 && kubeletRootDir != DefaultKubeletRootDir {
-		for i := range obj.Spec.Template.Spec.Volumes {
-			volume := &obj.Spec.Template.Spec.Volumes[i]
-			if volume.Name == podResourcesVolume {
-				volume.HostPath.Path = filepath.Join(kubeletRootDir, "pod-resources")
-				break
-			}
-		}
-	}
-
-	for _, variable := range resolvedConfig.Env {
-		setContainerEnv(container, variable.Name, variable.Value)
-	}
-	if resolvedConfig.ConfigVolume == nil {
-		return nil
-	}
-
-	return dcgmexporter.SetConfigAnnotation(obj.Spec.Template.Annotations, resolvedConfig.ConfigYAML)
 }
 
 // upsertPodVolume replaces a volume by name or adds it to the Pod.
@@ -4498,6 +4308,11 @@ func (n ClusterPolicyController) cleanupDriverDaemonsets(ctx context.Context, se
 
 // DaemonSet creates Daemonset resource
 func DaemonSet(n ClusterPolicyController) (gpuv1.State, error) {
+	return reconcileDaemonSet(n, nil)
+}
+
+// reconcileDaemonSet reuses the common rollout path with an optional operand transform.
+func reconcileDaemonSet(n ClusterPolicyController, transform daemonSetTransform) (gpuv1.State, error) {
 	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].DaemonSet.DeepCopy()
@@ -4570,7 +4385,7 @@ func DaemonSet(n ClusterPolicyController) (gpuv1.State, error) {
 		}
 	}
 
-	err := preProcessDaemonSet(obj, n)
+	err := preProcessDaemonSet(obj, n, transform)
 	if err != nil {
 		logger.Info("Could not pre-process", "Error", err)
 		return gpuv1.NotReady, err
