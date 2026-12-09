@@ -55,7 +55,8 @@ const (
 	metricsPort        = 9400
 )
 
-// RenderConfig builds the version 2 exporter config from the typed CR settings.
+// RenderConfig builds the version 2 exporter config from the typed CR settings and
+// merges the user's exporterConfig over it.
 // hostEngine is the standalone DCGM address, or empty for the embedded host engine.
 // dra turns on device attribution through Kubernetes ResourceSlices.
 func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, dra bool) ([]byte, error) {
@@ -104,10 +105,16 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, 
 		enrichment["hpc_jobs"] = "auto"
 	}
 
+	metricsListen := fmt.Sprintf(":%d", metricsPort)
 	healthListen := fmt.Sprintf(":%d", HealthPort)
 	// On the node network, keep the health listener off the node's public addresses.
 	if hostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
+	}
+
+	exporterConfig, err := parseExporterConfig(spec)
+	if err != nil {
+		return nil, err
 	}
 
 	config := map[string]any{
@@ -122,7 +129,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, 
 			"prometheus": map[string]any{
 				"type":   "prometheus",
 				"schema": "dcgm/v1",
-				"listen": fmt.Sprintf(":%d", metricsPort),
+				"listen": metricsListen,
 			},
 		},
 		"server": map[string]any{"listen_health": healthListen},
@@ -130,6 +137,13 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, 
 	if len(sources) > 0 {
 		config["sources"] = sources
 	}
+
+	mergeConfig(config, exporterConfig)
+	// The Pod ports, probes and metrics Service depend on these values, so the user's
+	// YAML can't change them.
+	config["version"] = 2
+	setValue(config, healthListen, "server", "listen_health")
+	setValue(config, metricsListen, "outputs", "prometheus", "listen")
 
 	data, err := yaml.Marshal(config)
 	if err != nil {
