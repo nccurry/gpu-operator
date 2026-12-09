@@ -94,7 +94,6 @@ func ResolveExporterConfig(
 	if options.MetricsConfigName != "" {
 		options.MetricsFilePath = CustomMetricsFilePath
 	}
-	readPods := dra || spec.RBAC != nil && spec.RBAC.ReadPods
 
 	if !usesDedicatedHealth(image) {
 		if len(input.overlay) != 0 || input.ref != nil {
@@ -106,7 +105,7 @@ func ResolveExporterConfig(
 		if err != nil {
 			return ResolvedConfig{}, err
 		}
-		resolvedConfig.ReadPods = readPods || resolvedConfig.Options.PodUID || resolvedConfig.Options.PodLabels
+		resolvedConfig.ReadPods = dra || resolvedConfig.Options.PodUID || resolvedConfig.Options.PodLabels
 		resolvedConfig.ConfigMapData = usesConfigMapData(resolvedConfig.configMapDataSelector())
 		return resolvedConfig, nil
 	}
@@ -124,11 +123,10 @@ func ResolveExporterConfig(
 		}
 	}
 
-	resolvedConfig := ResolvedConfig{Options: options, ReadPods: readPods}
+	resolvedConfig := ResolvedConfig{Options: options}
 	if err := resolvedConfig.protectOptions(spec); err != nil {
 		return ResolvedConfig{}, err
 	}
-	resolvedConfig.ReadPods = resolvedConfig.ReadPods || resolvedConfig.enrichesPods()
 	configMapData := resolvedConfig.configMapDataSelector()
 	if usesConfigMapData(configMapData) {
 		if err := validateConfigMapData(ctx, reader, namespace, configMapData); err != nil {
@@ -185,12 +183,6 @@ func ResolveExporterConfig(
 func (r *ResolvedConfig) configMapDataSelector() string {
 	value, _ := effectiveStringOption(r.effectiveArgs, r.effectiveEnv, configMapDataEnvName, configMapDataFlags...)
 	return value
-}
-
-// enrichesPods retains the Pod-read grant for existing metadata settings.
-func (r *ResolvedConfig) enrichesPods() bool {
-	return effectiveBoolOption(r.Options.PodUID, r.effectiveArgs, r.effectiveEnv, podUIDEnvName, podUIDFlags...) ||
-		effectiveBoolOption(r.Options.PodLabels, r.effectiveArgs, r.effectiveEnv, podLabelsEnvName, podLabelsFlags...)
 }
 
 // exporterProbes gives the exporter time to initialize before liveness checks begin.

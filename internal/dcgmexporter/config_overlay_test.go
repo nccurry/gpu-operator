@@ -201,19 +201,6 @@ func TestExporterConfigChecksEffectiveFacilities(t *testing.T) {
 		dra    bool
 		want   string
 	}{
-		"Pod metadata without permission": {
-			config: "sources: {kubernetes: {pod_uid: true}}",
-			want:   ".rbac.readPods=true",
-		},
-		"null Kubernetes enrichment still needs Pod access": {
-			config: "metrics: [{name: default, file: " + DefaultMetricsFilePath +
-				", enrichment: {kubernetes: null}}]\nsources: {kubernetes: {pod_uid: true}}",
-			want: ".rbac.readPods=true",
-		},
-		"flag disables Pod metadata": {
-			config: "sources: {kubernetes: {pod_uid: true}}",
-			args:   []string{"--kubernetes-enable-pod-uid=false"},
-		},
 		"DRA flag without DRA": {
 			args: []string{"--kubernetes-enable-dra"},
 			want: "require the GPUCluster DRA exporter",
@@ -262,6 +249,70 @@ func TestExporterConfigChecksEffectiveFacilities(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+// TestExporterConfigPodReadAccess checks that Pod access follows the effective config.
+func TestExporterConfigPodReadAccess(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config     string
+		args       []string
+		env        []gpuv1.EnvVar
+		legacyUID  bool
+		dra        bool
+		wantAccess bool
+	}{
+		"default": {},
+		"Pod UID": {
+			config:     "sources: {kubernetes: {pod_uid: true}}",
+			wantAccess: true,
+		},
+		"Pod labels": {
+			config:     "sources: {kubernetes: {pod_labels: {enabled: true, allow: ['^app$']}}}",
+			wantAccess: true,
+		},
+		"label allowlist alone": {
+			config: "sources: {kubernetes: {pod_labels: {allow: ['^app$']}}}",
+		},
+		"null Kubernetes enrichment keeps the default": {
+			config: "metrics: [{name: default, file: " + DefaultMetricsFilePath +
+				", enrichment: {kubernetes: null}}]\nsources: {kubernetes: {pod_uid: true}}",
+			wantAccess: true,
+		},
+		"Kubernetes enrichment disabled": {
+			config: "metrics: [{name: default, file: " + DefaultMetricsFilePath +
+				", enrichment: {kubernetes: false}}]\nsources: {kubernetes: {pod_uid: true}}",
+		},
+		"flag disables YAML Pod UID": {
+			config: "sources: {kubernetes: {pod_uid: true}}",
+			args:   []string{"--kubernetes-enable-pod-uid=false"},
+		},
+		"environment disables YAML Pod labels": {
+			config: "sources: {kubernetes: {pod_labels: {enabled: true}}}",
+			env:    []gpuv1.EnvVar{{Name: podLabelsEnvName, Value: "false"}},
+		},
+		"YAML disables legacy Pod UID": {
+			config:    "sources: {kubernetes: {pod_uid: false}}",
+			legacyUID: true,
+		},
+		"GPUCluster keeps its DRA access": {
+			dra:        true,
+			wantAccess: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.DCGMExporterSpec{Args: tc.args, Env: tc.env}
+			if tc.config != "" {
+				spec.Config = configOptionsJSON(t, tc.config)
+			}
+			if tc.legacyUID {
+				spec.EnablePodUID = new(true)
+			}
+
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", tc.dra)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantAccess, resolved.ReadPods)
 		})
 	}
 }
@@ -439,7 +490,7 @@ func TestExporterConfigChecksExpandedOptions(t *testing.T) {
 	})
 }
 
-// TestExporterConfigManagedSourceSettings checks the selected Secret, DRA, and hostengine.
+// TestExporterConfigManagedSourceSettings checks the DRA source and host engine overrides.
 func TestExporterConfigManagedSourceSettings(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
 		Config: configOptionsJSON(t, `

@@ -57,9 +57,6 @@ spec:
     #   configMap:
     #     name: dcgm-exporter-config-v1
     #     key: dcgm-exporter.yaml
-    # Grant Pod read access when exporter YAML enables Pod UID or labels.
-    # rbac:
-    #   readPods: true
 
   gds:
     enabled: false

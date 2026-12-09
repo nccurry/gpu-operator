@@ -109,7 +109,7 @@ Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
 */}}
 {{- define "gpu-operator.dcgmExporterConfig" -}}
 {{- $spec := dict -}}
-{{- range $key, $value := pick . "enablePodLabels" "enablePodUID" "podLabelAllowlistRegex" "rbac" -}}
+{{- range $key, $value := pick . "enablePodLabels" "enablePodUID" "podLabelAllowlistRegex" -}}
 {{- if ne $value nil -}}
 {{- $_ := set $spec $key $value -}}
 {{- end -}}

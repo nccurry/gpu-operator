@@ -1057,9 +1057,6 @@ type DCGMExporterSpec struct {
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Config *apiextensionsv1.JSON `json:"config,omitempty"`
 
-	// RBAC controls the additional permissions for the ClusterPolicy exporter.
-	RBAC *DCGMExporterRBAC `json:"rbac,omitempty"`
-
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceMonitor configuration for NVIDIA DCGM Exporter"
@@ -1132,12 +1129,6 @@ type DCGMExporterHPCJobMappingConfig struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Job Mapping Directory"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
 	Directory string `json:"directory,omitempty"`
-}
-
-// DCGMExporterRBAC controls permissions for the ClusterPolicy exporter.
-type DCGMExporterRBAC struct {
-	// ReadPods grants Pod read access for pod UID and label enrichment.
-	ReadPods bool `json:"readPods,omitempty"`
 }
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter

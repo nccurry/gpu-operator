@@ -379,10 +379,6 @@ dcgmExporter:
   #     logs:
   #       format: json
 
-  # In ClusterPolicy, set rbac.readPods when exporter YAML enables Pod labels or UIDs.
-  # rbac:
-  #   readPods: true
-
 gfd:
   enabled: true
   repository: nvcr.io/nvidia

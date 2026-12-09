@@ -65,12 +65,11 @@ func TestExporterConfigValues(t *testing.T) {
 	}{
 		"defaults": {},
 		"missing and empty maps in saved values": {
-			values: "dcgmExporter: {config: {}, rbac: null}",
+			values: "dcgmExporter: {config: {}}",
 		},
 		"direct YAML": {
 			values: `
 dcgmExporter:
-  rbac: {readPods: true}
   config:
     metrics:
     - name: gpu
@@ -83,7 +82,6 @@ dcgmExporter:
     observability: {logs: {format: json, level: "true"}}
 `,
 			want: map[string]any{
-				"rbac": map[string]any{"readPods": true},
 				"config": map[string]any{
 					"metrics": []any{map[string]any{
 						"name": "gpu", "every": "10s", "entities": []any{"gpu", "mig"},
@@ -100,12 +98,10 @@ dcgmExporter:
 		"ConfigMap reference": {
 			values: `
 dcgmExporter:
-  rbac: {readPods: false}
   config:
     configMap: {name: exporter-config, key: "true"}
 `,
 			want: map[string]any{
-				"rbac":   map[string]any{"readPods": false},
 				"config": map[string]any{"configMap": map[string]any{"name": "exporter-config", "key": "true"}},
 			},
 		},
@@ -168,7 +164,7 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 					exporter, csv := readExporterChartObjects(t, string(output), kind, csvName)
 					require.Equal(t, true, exporter["enabled"])
 					require.Equal(t, "dcgm-exporter", exporter["image"])
-					for _, key := range []string{"config", "rbac", "enablePodLabels", "enablePodUID", "podLabelAllowlistRegex"} {
+					for _, key := range []string{"config", "enablePodLabels", "enablePodUID", "podLabelAllowlistRegex"} {
 						if want, present := test.want[key]; present {
 							require.Equal(t, want, exporter[key], key)
 						} else {

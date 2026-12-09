@@ -639,15 +639,6 @@ spec:
                     items:
                       type: string
                     type: array
-                  rbac:
-                    description: RBAC controls the additional permissions for the
-                      ClusterPolicy exporter.
-                    properties:
-                      readPods:
-                        description: ReadPods grants Pod read access for pod UID and
-                          label enrichment.
-                        type: boolean
-                    type: object
                   repository:
                     description: NVIDIA DCGM Exporter image repository
                     type: string

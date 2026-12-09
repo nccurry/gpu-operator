@@ -1806,6 +1806,8 @@ func getDCGMExporterTestInput(testCase string) *gpuv1.ClusterPolicy {
 		cp.Spec.DCGMExporter.EnablePodLabels = new(true)
 	case "pod-uid-enabled":
 		cp.Spec.DCGMExporter.EnablePodUID = new(true)
+	case "yaml-pod-uid-enabled":
+		cp.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":true}}}`)}
 	case "pod-labels-env":
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
 			{Name: DCGMExporterPodLabelsEnvName, Value: "true"},
@@ -1867,7 +1869,7 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 		}
 		output["clusterRoleExists"] = true
 		output["automountToken"] = true
-	case "pod-uid-enabled":
+	case "pod-uid-enabled", "yaml-pod-uid-enabled":
 		output["env"] = map[string]string{
 			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
 		}
@@ -1955,6 +1957,11 @@ func TestDCGMExporter(t *testing.T) {
 			getDCGMExporterTestOutput("pod-uid-enabled"),
 		},
 		{
+			"PodUIDEnabledViaYAML",
+			getDCGMExporterTestInput("yaml-pod-uid-enabled"),
+			getDCGMExporterTestOutput("yaml-pod-uid-enabled"),
+		},
+		{
 			"PodLabelsViaEnv",
 			getDCGMExporterTestInput("pod-labels-env"),
 			getDCGMExporterTestOutput("pod-labels-env"),
@@ -1994,36 +2001,6 @@ func TestDCGMExporter(t *testing.T) {
 			getDCGMExporterTestInput("configmap-data-env"),
 			getDCGMExporterTestOutput("configmap-data-env"),
 		},
-	}
-
-	for _, access := range []struct {
-		name       string
-		readPods   bool
-		configUID  bool
-		legacyUID  bool
-		wantAccess bool
-	}{
-		{name: "readPods false"},
-		{name: "readPods true", readPods: true, wantAccess: true},
-		{name: "YAML UID with readPods true", readPods: true, configUID: true, wantAccess: true},
-		{name: "legacy UID with readPods false", legacyUID: true, wantAccess: true},
-	} {
-		input := getDCGMExporterTestInput("default")
-		input.Spec.DCGMExporter.RBAC = &gpuv1.DCGMExporterRBAC{ReadPods: access.readPods}
-		if access.configUID {
-			input.Spec.DCGMExporter.Config = &apiextensionsv1.JSON{Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":true}}}`)}
-		}
-		if access.legacyUID {
-			input.Spec.DCGMExporter.EnablePodUID = new(true)
-		}
-		output := getDCGMExporterTestOutput("default")
-		output["clusterRoleExists"] = access.wantAccess
-		output["automountToken"] = access.wantAccess
-		testCases = append(testCases, struct {
-			description   string
-			clusterPolicy *gpuv1.ClusterPolicy
-			output        map[string]any
-		}{access.name, input, output})
 	}
 
 	for _, tc := range testCases {
@@ -2526,9 +2503,9 @@ func TestDCGMExporterInvalidConfigOverlayKeepsPreviousDaemonSet(t *testing.T) {
 	require.Equal(t, previous, retained)
 }
 
-// TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn checks when the Operator may grant
-// or remove permissions to read Pods.
-func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
+// TestDCGMExporterConfigMapPodReadAccess checks that valid config changes grant or remove Pod reads
+// and invalid changes preserve the existing grants.
+func TestDCGMExporterConfigMapPodReadAccess(t *testing.T) {
 	const operatorNamespace = "operator"
 	const configYAML = "sources: {kubernetes: {pod_uid: true}}"
 
@@ -2567,8 +2544,6 @@ func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 			Namespace: operatorNamespace,
 		}},
 	}
-	existingRole := role.DeepCopy()
-	existingBinding := binding.DeepCopy()
 	clusterPolicy := &gpuv1.ClusterPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
 		Spec: gpuv1.ClusterPolicySpec{DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(false)}, DCGMExporter: gpuv1.DCGMExporterSpec{
@@ -2581,7 +2556,7 @@ func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap, existingRole, existingBinding).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	controller := ClusterPolicyController{
 		client:            k8sClient,
 		ctx:               context.Background(),
@@ -2596,93 +2571,56 @@ func TestDCGMExporterOverlayPodMetadataRequiresExplicitRBACOptIn(t *testing.T) {
 		logger:     ctrl.Log.WithName("test"),
 	}
 
-	for _, reconcile := range []struct {
-		name string
-		fn   func(ClusterPolicyController) (gpuv1.State, error)
-	}{
-		{name: "ClusterRole", fn: ClusterRole},
-		{name: "ClusterRoleBinding", fn: ClusterRoleBinding},
-	} {
-		t.Run(reconcile.name, func(t *testing.T) {
-			state, err := reconcile.fn(controller)
-			require.ErrorContains(t, err, "set dcgmExporter.rbac.readPods=true")
-			require.Equal(t, gpuv1.NotReady, state)
-		})
+	roleKey := client.ObjectKeyFromObject(role)
+	bindingKey := client.ObjectKeyFromObject(binding)
+	reconcileRBAC := func(t *testing.T, wantState gpuv1.State, wantError string) {
+		t.Helper()
+		for _, reconcile := range []func(ClusterPolicyController) (gpuv1.State, error){ClusterRole, ClusterRoleBinding} {
+			state, err := reconcile(controller)
+			if wantError != "" {
+				require.ErrorContains(t, err, wantError)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, wantState, state)
+		}
+	}
+	requireAccess := func(t *testing.T) {
+		t.Helper()
+		foundRole := &rbacv1.ClusterRole{}
+		require.NoError(t, k8sClient.Get(t.Context(), roleKey, foundRole))
+		require.Equal(t, role.Rules, foundRole.Rules)
+
+		foundBinding := &rbacv1.ClusterRoleBinding{}
+		require.NoError(t, k8sClient.Get(t.Context(), bindingKey, foundBinding))
+		require.Equal(t, binding.RoleRef, foundBinding.RoleRef)
+		require.Equal(t, binding.Subjects, foundBinding.Subjects)
 	}
 
-	retainedRole := &rbacv1.ClusterRole{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), retainedRole))
-	retainedBinding := &rbacv1.ClusterRoleBinding{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), retainedBinding))
-	require.Equal(t, existingRole.Rules, retainedRole.Rules)
-	require.Equal(t, existingBinding.RoleRef, retainedBinding.RoleRef)
-	require.Equal(t, existingBinding.Subjects, retainedBinding.Subjects)
+	// Enabling Pod UID from the referenced ConfigMap creates the role and binding.
+	reconcileRBAC(t, gpuv1.Ready, "")
+	requireAccess(t)
 
-	require.NoError(t, k8sClient.Delete(context.Background(), retainedRole))
-	require.NoError(t, k8sClient.Delete(context.Background(), retainedBinding))
-	clusterPolicy.Spec.DCGMExporter.RBAC = &gpuv1.DCGMExporterRBAC{ReadPods: true}
-	for _, reconcile := range []struct {
-		name string
-		fn   func(ClusterPolicyController) (gpuv1.State, error)
-	}{
-		{name: "ClusterRole", fn: ClusterRole},
-		{name: "ClusterRoleBinding", fn: ClusterRoleBinding},
-	} {
-		t.Run(reconcile.name+" after opt-in", func(t *testing.T) {
-			state, err := reconcile.fn(controller)
-			require.NoError(t, err)
-			require.Equal(t, gpuv1.Ready, state)
-		})
-	}
-
-	updatedRole := &rbacv1.ClusterRole{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), updatedRole))
-	require.Equal(t, role.Rules, updatedRole.Rules)
-	updatedBinding := &rbacv1.ClusterRoleBinding{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), updatedBinding))
-	require.Equal(t, binding.RoleRef, updatedBinding.RoleRef)
-	require.Equal(t, binding.Subjects, updatedBinding.Subjects)
-
-	clusterPolicy.Spec.DCGMExporter.RBAC = nil
+	// An invalid update leaves the previously granted access in place.
 	clusterPolicy.Spec.DCGMExporter.Config = nil
 	clusterPolicy.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-dra"}
-	for _, reconcile := range []struct {
-		name string
-		fn   func(ClusterPolicyController) (gpuv1.State, error)
-	}{
-		{name: "ClusterRole after invalid generated override", fn: ClusterRole},
-		{name: "ClusterRoleBinding after invalid generated override", fn: ClusterRoleBinding},
-	} {
-		t.Run(reconcile.name, func(t *testing.T) {
-			state, err := reconcile.fn(controller)
-			require.ErrorContains(t, err, "require the GPUCluster DRA exporter")
-			require.Equal(t, gpuv1.NotReady, state)
-		})
-	}
+	reconcileRBAC(t, gpuv1.NotReady, "require the GPUCluster DRA exporter")
+	requireAccess(t)
 
-	retainedRole = &rbacv1.ClusterRole{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), retainedRole))
-	retainedBinding = &rbacv1.ClusterRoleBinding{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), retainedBinding))
-	require.Equal(t, updatedRole.Rules, retainedRole.Rules)
-	require.Equal(t, updatedBinding.RoleRef, retainedBinding.RoleRef)
-	require.Equal(t, updatedBinding.Subjects, retainedBinding.Subjects)
 	clusterPolicy.Spec.DCGMExporter.Args = nil
 	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{"invalid key": "value"}
-	_, err := ClusterRole(controller)
-	require.ErrorContains(t, err, "invalid key")
-	_, err = ClusterRoleBinding(controller)
-	require.ErrorContains(t, err, "invalid key")
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), &rbacv1.ClusterRole{}))
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), &rbacv1.ClusterRoleBinding{}))
+	reconcileRBAC(t, gpuv1.NotReady, "invalid key")
+	requireAccess(t)
 
 	clusterPolicy.Spec.Daemonsets.Annotations = map[string]string{dcgmexporter.ConfigAnnotation: "reserved"}
-	_, err = ClusterRole(controller)
-	require.ErrorContains(t, err, "reserved")
-	_, err = ClusterRoleBinding(controller)
-	require.ErrorContains(t, err, "reserved")
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingRole), &rbacv1.ClusterRole{}))
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(existingBinding), &rbacv1.ClusterRoleBinding{}))
+	reconcileRBAC(t, gpuv1.NotReady, "reserved")
+	requireAccess(t)
+
+	// Applying valid configuration with Pod metadata off removes both grants.
+	clusterPolicy.Spec.Daemonsets.Annotations = nil
+	reconcileRBAC(t, gpuv1.Disabled, "")
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), roleKey, &rbacv1.ClusterRole{})))
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), bindingKey, &rbacv1.ClusterRoleBinding{})))
 }
 
 // TestPreProcessExporterOverlayRejectsGlobalReservedAnnotation checks that a global Pod annotation

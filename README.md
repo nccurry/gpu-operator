@@ -71,7 +71,7 @@ dcgmExporter:
         level: debug
 ```
 
-You can also set `config.configMap` to the name and key of a YAML mapping in an immutable ConfigMap in the GPU Operator namespace. Choose one source for exporter YAML. A ConfigMap reference and direct exporter keys cannot be used together. Give write access to referenced ConfigMaps only to administrators you trust to configure the exporter.
+You can also set `config.configMap` to the name and key of a YAML mapping in an immutable ConfigMap in the GPU Operator namespace. Choose one source for exporter YAML. A ConfigMap reference and direct exporter keys cannot be used together. Restrict control of referenced ConfigMaps to trusted administrators. Their settings can enable features that grant the exporter cluster-wide Pod read access.
 
 ```yaml
 apiVersion: v1
@@ -122,7 +122,7 @@ The Operator projects the merged YAML from a Pod-template annotation into `/etc/
 
 The Operator owns the file selector, the YAML `version` field, the single Prometheus endpoint on wildcard port 9400, and the HTTP health listener on port 9401. It also supplies the paths and settings that match its mounts and managed integrations. If an override conflicts with a required setting, the Operator warns and keeps the required value. Set supported exporter options through the YAML or compatible exporter flags and environment variables. Use `config` for exporter YAML and leave `--config-file` and `DCGM_EXPORTER_CONFIG_FILE` to the Operator.
 
-- For ClusterPolicy, set `dcgmExporter.rbac.readPods: true` to grant Pod read access when configuring `config.sources.kubernetes.pod_uid` or `config.sources.kubernetes.pod_labels`. Exporter YAML alone grants no Kubernetes permissions. If a new configuration fails preflight, the Operator keeps the previous exporter workload and its access grants. GPUCluster supplies DRA settings and the access its workload attribution uses.
+- For ClusterPolicy, the Operator grants Pod read access when Kubernetes enrichment uses `config.sources.kubernetes.pod_uid` or `config.sources.kubernetes.pod_labels.enabled`. If a new configuration fails preflight, the Operator keeps the previous exporter workload and its access grants. GPUCluster supplies DRA settings and the access its workload attribution uses.
 - For HPC jobs, enable `dcgmExporter.hpcJobMapping` and set its directory to have the Operator mount the host directory. The Operator supplies the corresponding exporter mapping path.
 - When the Operator manages standalone DCGM, the exporter defaults to `nvidia-dcgm:5555` for ClusterPolicy or `nvidia-dcgm-dra:5555` for GPUCluster. Set `config.sources.dcgm.hostengine` to scrape a different host engine while keeping the Operator-managed DCGM service running. A host-engine flag or environment variable continues to take precedence. Use `dcgmExporter.hostNetwork: true` for a loopback address in YAML or an address that expands to loopback at Pod startup. A literal loopback address in a flag or environment variable enables host networking automatically and exposes the metrics listener on port 9400 of the node.
 
@@ -153,7 +153,7 @@ Helm creates the ConfigMap and passes its name to the custom resource. The Opera
 `--configmap-data`, `-m`, or `DCGM_EXPORTER_CONFIGMAP_DATA` source override
 as well, then set `metrics[0].fields`.
 
-The legacy fields `enablePodUID`, `enablePodLabels`, and `podLabelAllowlistRegex` retain their behavior. Enabling Pod UID or labels continues to grant the required Pod access. With DCGM Exporter 4.10.0 or later, the Operator logs a deprecation warning if you explicitly set legacy CSV or Pod metadata settings. In exporter YAML, use `sources.kubernetes.pod_uid`, `sources.kubernetes.pod_labels.enabled`, and `sources.kubernetes.pod_labels.allow`, with the ClusterPolicy RBAC opt-in when needed.
+The legacy fields `enablePodUID`, `enablePodLabels`, and `podLabelAllowlistRegex` retain their behavior. Enabling Pod UID or labels continues to grant the required Pod access. With DCGM Exporter 4.10.0 or later, the Operator logs a deprecation warning if you explicitly set legacy CSV or Pod metadata settings. In exporter YAML, use `sources.kubernetes.pod_uid`, `sources.kubernetes.pod_labels.enabled`, and `sources.kubernetes.pod_labels.allow`.
 
 ### Roll back to an older exporter
 

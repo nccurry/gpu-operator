@@ -228,7 +228,7 @@ func (r *ResolvedConfig) protectSources(config, metric map[string]any) error {
 		exactConfigValue(PodResourcesSocket),
 	)
 
-	if err := r.checkPodAccess(kubernetes, enrichment); err != nil {
+	if err := r.configurePodMetadata(kubernetes, enrichment); err != nil {
 		return err
 	}
 	if err := r.checkDRA(sources, enrichment); err != nil {
@@ -294,8 +294,8 @@ func (r *ResolvedConfig) protectSources(config, metric map[string]any) error {
 	return nil
 }
 
-// checkPodAccess makes legacy grants compatible with YAML and explicit flag precedence.
-func (r *ResolvedConfig) checkPodAccess(kubernetes, enrichment map[string]any) error {
+// configurePodMetadata determines Pod read access from the settings the exporter will use.
+func (r *ResolvedConfig) configurePodMetadata(kubernetes, enrichment map[string]any) error {
 	podLabels, err := configSection(kubernetes, "pod_labels", "sources.kubernetes.pod_labels")
 	if err != nil {
 		return err
@@ -327,13 +327,8 @@ func (r *ResolvedConfig) checkPodAccess(kubernetes, enrichment map[string]any) e
 		kubernetesEnvName,
 		kubernetesFlags...,
 	)
-	if useKubernetes && (uid || labels) && !r.ReadPods {
-		return fmt.Errorf(
-			"%s.sources.kubernetes requests Pod metadata; set dcgmExporter.rbac.readPods=true to grant Pod "+
-				"read access",
-			configField,
-		)
-	}
+	// GPUCluster keeps its Pod access for DRA attribution.
+	r.ReadPods = r.Options.DRA || useKubernetes && (uid || labels)
 	return nil
 }
 
