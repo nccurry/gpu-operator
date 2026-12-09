@@ -135,8 +135,23 @@ func TestValidateUserOverrides(t *testing.T) {
 			args: []string{"--address", "$(EXPORTER_HOST):invalid"},
 			want: "--address",
 		},
-		"expanded listener in environment": {
-			env:  []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "$(EXPORTER_LISTEN_ADDRESS)"}},
+		"listener env expands to the wrong port": {
+			env: []gpuv1.EnvVar{
+				{Name: "EXPORTER_PORT", Value: fmt.Sprint(metricsPort + 1)},
+				{Name: metricsListenEnvName, Value: ":$(EXPORTER_PORT)"},
+			},
+			want: metricsListenEnvName,
+		},
+		"listener flag expands to the wrong port": {
+			args: []string{"--address", ":$(EXPORTER_PORT)"},
+			env:  []gpuv1.EnvVar{{Name: "EXPORTER_PORT", Value: fmt.Sprint(metricsPort + 1)}},
+			want: "--address",
+		},
+		"escaped variable is literal": {
+			env: []gpuv1.EnvVar{
+				{Name: "EXPORTER_PORT", Value: fmt.Sprint(metricsPort)},
+				{Name: metricsListenEnvName, Value: ":$$(EXPORTER_PORT)"},
+			},
 			want: metricsListenEnvName,
 		},
 		"CLI expansion with a conflicting literal port": {
@@ -181,6 +196,17 @@ func TestValidateUserOverridesAllowsCompatibleOptions(t *testing.T) {
 		{name: "metrics IPv4 wildcard listener", env: []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: metricsIPv4Address}}},
 		{name: "metrics IPv6 wildcard listener", args: []string{"-a", metricsIPv6Address}},
 		{name: "expanded IPv6 wildcard listener", args: []string{"-a", defaultPortAddress(t, "0:0:0:0:0:0:0:0", MetricsPortName)}},
+		{
+			name: "listener env expands an earlier port",
+			env: []gpuv1.EnvVar{
+				{Name: "EXPORTER_PORT", Value: fmt.Sprint(metricsPort)},
+				{Name: metricsListenEnvName, Value: ":$(EXPORTER_PORT)"},
+			},
+		},
+		{
+			name: "listener env supplied by kubelet",
+			env:  []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "$(EXPORTER_LISTEN_ADDRESS)"}},
+		},
 		{name: "Kubernetes-expanded listener", args: []string{"--address", "$(EXPORTER_LISTEN_ADDRESS)"}},
 		{name: "Kubernetes-expanded listener equals form", args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}},
 		{name: "Kubernetes-expanded host with Service port", args: []string{"--address", fmt.Sprintf("$(EXPORTER_HOST):%d", metricsPort)}},

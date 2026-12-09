@@ -31,6 +31,8 @@ const (
 	metricsCollectorsEnvName = "DCGM_EXPORTER_COLLECTORS"
 )
 
+const oldMetricsFilePath = "/etc/dcgm-exporter/dcgm-metrics.csv"
+
 var kubernetesEnvExpansion = regexp.MustCompile(`\$\([A-Za-z_][A-Za-z0-9_]*\)`)
 
 // ValidateConfigFileSelection rejects user settings that replace the
@@ -75,12 +77,18 @@ func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
 	listener, listenerSource, hasListener := effectiveStringOption(
 		args, env, metricsListenEnvName, "--address", "-address", "--a", "-a",
 	)
-	if hasListener && !serviceAddressOverride(listener, strings.HasPrefix(listenerSource, "-"), metricsPort) {
-		return fmt.Errorf(
-			"%s sets metrics listener %q, which does not match the Operator-managed container port %d; keep a "+
-				"wildcard listener on port %d",
-			listenerSource, listener, metricsPort, metricsPort,
-		)
+	if hasListener {
+		expanded, err := expandListenerAddress(listener, strings.HasPrefix(listenerSource, "-"), env)
+		if err != nil {
+			return err
+		}
+		if !serviceAddressOverride(expanded.value, !expanded.known, metricsPort) {
+			return fmt.Errorf(
+				"%s sets metrics listener %q, which does not match the Operator-managed container port %d; keep a "+
+					"wildcard listener on port %d",
+				listenerSource, expanded.value, metricsPort, metricsPort,
+			)
+		}
 	}
 
 	collector, collectorSource, hasCollector := effectiveStringOption(
@@ -179,10 +187,8 @@ func serviceAddress(address string, metricsPort int32) bool {
 	return wildcardHost(host)
 }
 
-// serviceAddressOverride also accepts command arguments whose address Kubernetes fills in when
-// the Pod starts.
+// serviceAddressOverride also accepts addresses that kubelet fills in when the Pod starts.
 func serviceAddressOverride(address string, allowKubernetesExpansion bool, metricsPort int32) bool {
-	// Require a literal address when the setting comes from an environment override.
 	if !allowKubernetesExpansion || !kubernetesEnvExpansion.MatchString(address) {
 		return serviceAddress(address, metricsPort)
 	}
