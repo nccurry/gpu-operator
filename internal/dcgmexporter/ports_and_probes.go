@@ -29,6 +29,8 @@ import (
 const (
 	// MetricsPortName is the named port exposed by the exporter container.
 	MetricsPortName = "metrics"
+	// HealthPortName is the named port used by the exporter HTTP probes.
+	HealthPortName = "health"
 )
 
 // portsAndProbesJSON is generated from the pinned DCGM Exporter Helm chart.

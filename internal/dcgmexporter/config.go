@@ -34,8 +34,6 @@ const (
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
 	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
-	// HealthPortName is the named port used by the exporter HTTP probes.
-	HealthPortName = "health"
 )
 
 const (
