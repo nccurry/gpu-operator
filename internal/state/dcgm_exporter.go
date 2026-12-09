@@ -55,6 +55,8 @@ var serviceMonitorGVK = schema.GroupVersionKind{
 	Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor",
 }
 
+// dcgmExporterState adds cleanup to configurableState, which only creates and updates
+// the objects it renders and so never removes one that stops being rendered.
 type dcgmExporterState struct {
 	*configurableState
 }
@@ -122,11 +124,10 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 		return nil
 	}
 
+	log.FromContext(ctx).V(consts.LogLevelInfo).Info("Deleting disabled ServiceMonitor",
+		"Namespace", monitor.GetNamespace(), "Name", monitor.GetName())
 	// Ownership can change between the lookup and delete.
 	err = s.client.Delete(ctx, monitor, client.Preconditions{ResourceVersion: new(monitor.GetResourceVersion())})
-	if meta.IsNoMatchError(err) {
-		return nil
-	}
 	return client.IgnoreNotFound(err)
 }
 

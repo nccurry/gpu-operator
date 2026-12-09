@@ -35,6 +35,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 
@@ -225,12 +226,10 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-dra", sm.GetName())
 }
 
-// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping
-// removes the Operator's monitor and keeps one managed by the user.
-func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
-	const namespace = "test-operator"
-	const name = "nvidia-dcgm-exporter-dra"
-
+// newTestDCGMExporterSyncState returns the exporter state with a client that can store
+// every object it renders, for tests that call Sync.
+func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, client.Client) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, resourcev1.AddToScheme,
@@ -238,12 +237,46 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	} {
 		require.NoError(t, add(scheme))
 	}
-	k8sClient := fake.NewClientBuilder().
+	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithRESTMapper(restMapperWithServiceMonitor(true)).
-		Build()
-	s, err := NewStateDCGMExporter(k8sClient, namespace, scheme, dcgmExporterManifestDir)
+		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD))
+	if !serviceMonitorCRD {
+		// The fake client answers NotFound for a kind the cluster doesn't serve; a real
+		// client answers with a no-match error.
+		builder = builder.WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*promv1.ServiceMonitor); ok {
+					return &meta.NoKindMatchError{GroupKind: serviceMonitorGVK.GroupKind()}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+	}
+	k8sClient := builder.Build()
+	s, err := NewStateDCGMExporter(k8sClient, "test-operator", scheme, dcgmExporterManifestDir)
 	require.NoError(t, err)
+	return s, k8sClient
+}
+
+// TestDCGMExporterSyncWithoutServiceMonitorCRD covers the default install, where the
+// ServiceMonitor is disabled and the Prometheus Operator CRDs may not exist.
+func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
+	s, _ := newTestDCGMExporterSyncState(t, false)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+	})
+
+	_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+	require.NoError(t, err)
+}
+
+// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping
+// removes the Operator's monitor and keeps one managed by the user.
+func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
+	const namespace = "test-operator"
+	const name = "nvidia-dcgm-exporter-dra"
+
+	s, k8sClient := newTestDCGMExporterSyncState(t, true)
 
 	monitorConfig := &nvidiav1.DCGMExporterServiceMonitorConfig{}
 	monitorConfig.Enabled = new(true)
@@ -257,7 +290,7 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	ctx := t.Context()
 	catalog := draSupportedCatalog()
 
-	_, err = s.Sync(ctx, cr, catalog)
+	_, err := s.Sync(ctx, cr, catalog)
 	require.NoError(t, err)
 	key := client.ObjectKey{Namespace: namespace, Name: name}
 	owned := &promv1.ServiceMonitor{}
