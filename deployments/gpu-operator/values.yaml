@@ -403,6 +403,13 @@ dcgmExporter:
       # Clocks
       # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
+    # Every other key under "config" is DCGM Exporter YAML (exporter 4.10 or later).
+    # The Operator merges it over the config it generates, but keeps its own version,
+    # health listener and Prometheus listen address. Exporter env vars and args
+    # override this YAML.
+    # observability:
+    #   logs:
+    #     format: json
 gfd:
   enabled: true
   repository: nvcr.io/nvidia

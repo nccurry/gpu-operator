@@ -565,6 +565,9 @@ spec:
     config:
       name: {{ .Values.dcgmExporter.config.name }}
     {{- end }}
+    {{- with include "gpu-operator.dcgm-exporter-config" . }}
+    exporterConfig: {{- . | nindent 6 }}
+    {{- end }}
     {{- if .Values.dcgmExporter.serviceMonitor }}
     serviceMonitor: {{ toYaml .Values.dcgmExporter.serviceMonitor | nindent 6 }}
     {{- end }}

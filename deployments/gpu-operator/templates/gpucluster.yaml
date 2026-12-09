@@ -128,6 +128,9 @@ spec:
     config:
       name: {{ .Values.dcgmExporter.config.name }}
     {{- end }}
+    {{- with include "gpu-operator.dcgm-exporter-config" . }}
+    exporterConfig: {{- . | nindent 6 }}
+    {{- end }}
   hostPaths:
     driverInstallDir: {{ .Values.hostPaths.driverInstallDir }}
     {{- if .Values.hostPaths.kubeletRootDir }}

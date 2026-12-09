@@ -182,3 +182,79 @@ operator:
 		})
 	}
 }
+
+// TestDCGMExporterConfigSplit checks that dcgmExporter.config keeps name, create and data
+// for the custom CSV and passes every other key to the exporterConfig field.
+func TestDCGMExporterConfigSplit(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	csvValues := "name: custom-metrics\n    create: true\n    data: DCGM_FI_DEV_GPU_TEMP, gauge, temperature"
+	overlayValues := "observability: {logs: {format: json}}"
+	csvConfig := map[string]any{"name": "custom-metrics"}
+	overlay := map[string]any{"observability": map[string]any{"logs": map[string]any{"format": "json"}}}
+
+	testCases := map[string]struct {
+		config            string
+		wantConfig        any
+		wantExporterYAML  any
+		wantCSVConfigMaps int
+	}{
+		"no config":    {},
+		"CSV only":     {config: csvValues, wantConfig: csvConfig, wantCSVConfigMaps: 1},
+		"overlay only": {config: overlayValues, wantExporterYAML: overlay},
+		"CSV and overlay": {
+			config:            csvValues + "\n    " + overlayValues,
+			wantConfig:        csvConfig,
+			wantExporterYAML:  overlay,
+			wantCSVConfigMaps: 1,
+		},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				if tc.config != "" {
+					values += "dcgmExporter:\n  config:\n    " + tc.config + "\n"
+				}
+
+				cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+					"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
+				cmd.Stdin = strings.NewReader(values)
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				require.NoError(t, err, stderr.String())
+
+				var exporter map[string]any
+				csvConfigMaps := 0
+				for doc := range strings.SplitSeq(string(out), "\n---\n") {
+					var object struct {
+						metav1.TypeMeta
+						Metadata metav1.ObjectMeta `json:"metadata"`
+						Spec     struct {
+							DCGMExporter map[string]any `json:"dcgmExporter"`
+						} `json:"spec"`
+						Data map[string]string `json:"data"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
+					switch {
+					case object.Kind == kind:
+						exporter = object.Spec.DCGMExporter
+					case object.Kind == "ConfigMap" && object.Data["dcgm-metrics.csv"] != "":
+						csvConfigMaps++
+					}
+				}
+				require.NotNil(t, exporter)
+				require.Equal(t, tc.wantConfig, exporter["config"])
+				require.Equal(t, tc.wantExporterYAML, exporter["exporterConfig"])
+				require.Equal(t, tc.wantCSVConfigMaps, csvConfigMaps)
+			})
+		}
+	}
+}
