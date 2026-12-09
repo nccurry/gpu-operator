@@ -17,6 +17,7 @@
 package dcgmexporter
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,26 +26,35 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-// TestExporterOptionsAfterSeparateValues checks the managed listener after released and future options.
-func TestExporterOptionsAfterSeparateValues(t *testing.T) {
+// TestExporterOptionsAfterValues checks that earlier flags do not hide a managed listener override.
+func TestExporterOptionsAfterValues(t *testing.T) {
 	for name, tc := range map[string]struct {
-		image  string
-		option string
-		value  string
+		image string
+		args  []string
 	}{
-		"4.10 dump count":          {currentExporterImage, "--dump-max-files", "3"},
-		"4.10 dump interval":       {currentExporterImage, "--dump-min-interval", "30s"},
-		"4.10 dump file size":      {currentExporterImage, "--dump-max-file-bytes", "1000"},
-		"4.10 dump total size":     {currentExporterImage, "--dump-max-total-bytes", "2000"},
-		"4.10 MIG poll":            {currentExporterImage, "--mig-change-poll-interval", "10s"},
-		"4.9 dump count":           {"dcgm-exporter:4.9.0", "--dump-max-files", "3"},
-		"future value-taking flag": {"dcgm-exporter:4.11.0", "--future-option", "enabled"},
+		"4.10 dump count":      {currentExporterImage, []string{"--dump-max-files", "3"}},
+		"4.10 dump interval":   {currentExporterImage, []string{"--dump-min-interval", "30s"}},
+		"4.10 dump file size":  {currentExporterImage, []string{"--dump-max-file-bytes", "1000"}},
+		"4.10 dump total size": {currentExporterImage, []string{"--dump-max-total-bytes", "2000"}},
+		"4.10 MIG poll":        {currentExporterImage, []string{"--mig-change-poll-interval", "10s"}},
+		"4.9 dump count":       {"dcgm-exporter:4.9.0", []string{"--dump-max-files", "3"}},
+		"released switch":      {currentExporterImage, []string{"--debug"}},
+		"future explicit value": {
+			"dcgm-exporter:4.11.0", []string{"--future-option=enabled"},
+		},
+		"future explicit switch": {
+			"dcgm-exporter:4.11.0", []string{"--future-switch=true"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{Args: []string{tc.option, tc.value, "--address=:9500", "--log-format=json"}}
+			spec := &gpuv1.DCGMExporterSpec{
+				Args: append(slices.Clone(tc.args), "--address=:9500", "--log-format=json"),
+			}
+
 			resolved, err := ResolveExporterConfig(t.Context(), nil, "", tc.image, spec, "", false)
 			require.NoError(t, err)
-			assert.Equal(t, []string{tc.option, tc.value, "--log-format=json"}, resolved.Args)
+
+			assert.Equal(t, append(slices.Clone(tc.args), "--log-format=json"), resolved.Args)
 			assert.Equal(t, []ConfigWarning{{Field: "--address", ManagedValue: ":9400"}}, resolved.Warnings)
 		})
 	}
@@ -57,18 +67,38 @@ func TestExporterOptionsKeepStringValuesAndTerminators(t *testing.T) {
 		"future option with '='": {"--future-switch=true", "--", "--address=:9500"},
 		"option-looking value":   {"--dump-directory", "--address=:9500"},
 		"value then terminator":  {"--dump-max-files", "3", "--", "--address=:9500"},
+		"future separate value":  {"--future-option", "enabled", "--log-format=json"},
+		"future bare switch":     {"--future-switch", "--log-format=json"},
+		"future terminator":      {"--future-switch", "--", "data"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, &gpuv1.DCGMExporterSpec{Args: args}, "", false)
+			spec := &gpuv1.DCGMExporterSpec{Args: args}
+
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
 			require.NoError(t, err)
+
 			assert.Equal(t, args, resolved.Args)
 			assert.Empty(t, resolved.Warnings)
 		})
 	}
+}
 
-	spec := &gpuv1.DCGMExporterSpec{Args: []string{"--future-switch", "--", "--address=:9500"}}
-	_, err := ResolveExporterConfig(t.Context(), nil, "", currentExporterImage, spec, "", false)
-	require.ErrorContains(t, err, "must use '=' to specify an unrecognized option immediately before '--'")
+// TestExporterRejectsAmbiguousOptions checks that an unknown flag cannot hide a managed option.
+func TestExporterRejectsAmbiguousOptions(t *testing.T) {
+	for name, args := range map[string][]string{
+		"managed flag could be a value": {"--future-option", "--address=:9500"},
+		"value could end flag parsing":  {"--future-option", "enabled", "--address=:9500"},
+		"delimiter could be a value":    {"--future-switch", "--", "--address=:9500"},
+		"known flag could be a value":   {"--future-option", "--dump-directory", "--address=:9500"},
+		"name needs Pod expansion":      {"--future-option", "--$(EXPORTER_OPTION)=value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.DCGMExporterSpec{Args: args}
+
+			_, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.11.0", spec, "", false)
+			require.ErrorContains(t, err, "dcgmExporter.args[0] must use --flag=value")
+		})
+	}
 }
 
 // TestExporterRepairsBracketedIPv4 checks both managed listeners use bindable address forms.

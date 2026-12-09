@@ -163,3 +163,91 @@ func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) (R
 	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: metricsPort}}
 	return resolvedConfig, nil
 }
+
+type flagKind uint8
+
+const (
+	unknownFlag flagKind = iota
+	valueFlag
+	booleanFlag
+)
+
+// releasedFlagKinds preserves separate argument values and bare switches from exporter 4.9 and 4.10.
+// Other flags can pass through without adding them here.
+var releasedFlagKinds = map[string]flagKind{
+	"c":                                    valueFlag,
+	"clock-events-count-window-size":       valueFlag,
+	"collect-interval":                     valueFlag,
+	"collectors":                           valueFlag,
+	"config-file":                          valueFlag,
+	"container-labels":                     booleanFlag,
+	"container-runtime-socket":             valueFlag,
+	"cpu-devices":                          valueFlag,
+	"d":                                    valueFlag,
+	"dcgm-cleanup-timeout":                 valueFlag,
+	"dcgm-hostengine-unreachable-timeout":  valueFlag,
+	"dcgm-log-level":                       valueFlag,
+	"debug":                                booleanFlag,
+	"devices":                              valueFlag,
+	"disable-startup-validate":             booleanFlag,
+	"dump-compression":                     booleanFlag,
+	"dump-directory":                       valueFlag,
+	"dump-enabled":                         booleanFlag,
+	"dump-max-file-bytes":                  valueFlag,
+	"dump-max-files":                       valueFlag,
+	"dump-max-total-bytes":                 valueFlag,
+	"dump-min-interval":                    valueFlag,
+	"dump-retention":                       valueFlag,
+	"enable-dcgm-log":                      booleanFlag,
+	"enable-exporter-metrics":              booleanFlag,
+	"enable-gpu-bind-unbind-watch":         booleanFlag,
+	"enable-mig-change-watch":              booleanFlag,
+	"enable-pprof":                         booleanFlag,
+	"f":                                    valueFlag,
+	"fake-gpus":                            booleanFlag,
+	"gpu-bind-unbind-poll-interval":        valueFlag,
+	"h":                                    booleanFlag,
+	"help":                                 booleanFlag,
+	"hpc-job-mapping-dir":                  valueFlag,
+	"hpc-job-mapping-max-file-bytes":       valueFlag,
+	"hpc-job-mapping-max-job-id-bytes":     valueFlag,
+	"hpc-job-mapping-max-jobs-per-file":    valueFlag,
+	"k":                                    booleanFlag,
+	"kubernetes":                           booleanFlag,
+	"kubernetes-enable-dra":                booleanFlag,
+	"kubernetes-gpu-id-type":               valueFlag,
+	"kubernetes-pod-label-allowlist-regex": valueFlag,
+	"kubernetes-virtual-gpus":              booleanFlag,
+	"log-format":                           valueFlag,
+	"max-concurrent-scrapes":               valueFlag,
+	"mig-change-poll-interval":             valueFlag,
+	"n":                                    booleanFlag,
+	"no-hostname":                          booleanFlag,
+	"nvidia-resource-names":                valueFlag,
+	"o":                                    booleanFlag,
+	"p":                                    valueFlag,
+	"pod-resources-kubelet-socket":         valueFlag,
+	"rbmn":                                 booleanFlag,
+	"replace-blanks-in-model-name":         booleanFlag,
+	"s":                                    valueFlag,
+	"switch-devices":                       valueFlag,
+	"use-old-namespace":                    booleanFlag,
+	"v":                                    booleanFlag,
+	"version":                              booleanFlag,
+	"watch-max-keep-age":                   valueFlag,
+	"watch-max-keep-samples":               valueFlag,
+	"web-config-file":                      valueFlag,
+	"web-read-timeout":                     valueFlag,
+	"web-systemd-socket":                   booleanFlag,
+	"web-write-timeout":                    valueFlag,
+	"x":                                    valueFlag,
+	"xid-count-window-size":                valueFlag,
+}
+
+// releasedFlagKind distinguishes known switches from flags that could take another argument.
+func releasedFlagKind(flag string) flagKind {
+	if !strings.HasPrefix(flag, "-") {
+		return unknownFlag
+	}
+	return releasedFlagKinds[strings.TrimLeft(flag, "-")]
+}

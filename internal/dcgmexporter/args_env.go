@@ -17,7 +17,7 @@
 package dcgmexporter
 
 import (
-	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"regexp"
@@ -235,9 +235,8 @@ func (r *ResolvedConfig) filterEnv(env []gpuv1.EnvVar, options []protectedOption
 	return nil
 }
 
-// filterArgs consumes released option values before applying the managed setting rules.
+// filterArgs checks managed settings while keeping released flag spellings working.
 func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, expansion *optionExpansion) error {
-	possibleValue := false
 	for i := 0; i < len(args); i++ {
 		raw := args[i]
 		token, err := expansion.expand(raw)
@@ -246,16 +245,7 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 		}
 
 		if token.known && (token.value == "--" || token.value == "-" || !strings.HasPrefix(token.value, "-")) {
-			if possibleValue && token.value == "--" {
-				return errors.New("dcgmExporter.args must use '=' to specify an unrecognized option immediately before '--'")
-			}
-
 			r.Args = append(r.Args, literalOption(token.value))
-			if possibleValue {
-				// A future option may take this token as its value. Keep checking any later options.
-				possibleValue = false
-				continue
-			}
 			for _, tail := range args[i+1:] {
 				if _, err := expansion.expand(tail); err != nil {
 					return err
@@ -264,7 +254,6 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 			r.Args = append(r.Args, args[i+1:]...)
 			break
 		}
-		possibleValue = false
 
 		rawFlag, rawValue, rawHasValue := strings.Cut(raw, "=")
 		flag, value, hasValue := strings.Cut(token.value, "=")
@@ -279,10 +268,11 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 			}
 		}
 
-		index := slices.IndexFunc(options, func(option protectedOption) bool { return slices.Contains(option.flags, flag) })
+		index := findProtectedFlag(options, flag)
 		managed := index >= 0
 		var option protectedOption
-		takesValue := unprotectedOptionTakesValue(flag)
+		kind := releasedFlagKind(flag)
+		takesValue := kind == valueFlag
 		if managed {
 			option = options[index]
 			takesValue = !option.boolean
@@ -313,7 +303,14 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 			if separate {
 				r.Args = append(r.Args, args[i])
 			}
-			possibleValue = !hasValue && !takesValue && !unprotectedBoolOption(flag)
+			if kind == unknownFlag && !hasValue {
+				// A future flag may consume the next token, so the remaining flag positions are uncertain.
+				if err := checkArgsAfterUnknownFlag(args[i+1:], options, expansion, i); err != nil {
+					return err
+				}
+				r.Args = append(r.Args, args[i+1:]...)
+				break
+			}
 			continue
 		}
 
@@ -334,6 +331,48 @@ func (r *ResolvedConfig) filterArgs(args []string, options []protectedOption, ex
 			if separate {
 				r.Args = append(r.Args, args[i])
 			}
+		}
+	}
+	return nil
+}
+
+// findProtectedFlag locates the Operator's rule for a flag spelling.
+func findProtectedFlag(options []protectedOption, flag string) int {
+	return slices.IndexFunc(options, func(option protectedOption) bool {
+		return slices.Contains(option.flags, flag)
+	})
+}
+
+// checkArgsAfterUnknownFlag lets the exporter parse its own flags when the Operator has no decision to make.
+func checkArgsAfterUnknownFlag(
+	args []string,
+	options []protectedOption,
+	expansion *optionExpansion,
+	flagIndex int,
+) error {
+	for _, arg := range args {
+		token, err := expansion.expand(arg)
+		if err != nil {
+			return err
+		}
+
+		flag, _, _ := strings.Cut(token.value, "=")
+		var runtimeFlag bool
+		if !token.known {
+			// An unresolved value is fine. An unresolved flag name could select a managed option.
+			rawFlag, _, _ := strings.Cut(arg, "=")
+			name, err := expansion.expand(rawFlag)
+			if err != nil {
+				return err
+			}
+			runtimeFlag = !name.known && (strings.HasPrefix(name.value, "-") || strings.HasPrefix(name.value, "$("))
+		}
+		if runtimeFlag || findProtectedFlag(options, flag) >= 0 {
+			return fmt.Errorf(
+				"dcgmExporter.args[%d] must use --flag=value (or --flag=true for a switch) "+
+					"before an argument that could change an Operator-managed setting",
+				flagIndex,
+			)
 		}
 	}
 	return nil
@@ -363,38 +402,6 @@ func (r *ResolvedConfig) keepOption(option protectedOption, field string, value 
 	}
 	r.Warnings = append(r.Warnings, warning)
 	return false
-}
-
-// unprotectedOptionTakesValue covers value-taking root flags released in exporter 4.9 and 4.10.
-func unprotectedOptionTakesValue(flag string) bool {
-	switch strings.TrimLeft(flag, "-") {
-	case "c", "collect-interval", "clock-events-count-window-size", "container-runtime-socket",
-		"cpu-devices", "p", "dcgm-log-level", "devices", "d", "dump-directory", "dump-retention",
-		"dump-max-files", "dump-min-interval", "dump-max-file-bytes", "dump-max-total-bytes",
-		"gpu-bind-unbind-poll-interval", "mig-change-poll-interval", "kubernetes-gpu-id-type", "kubernetes-pod-label-allowlist-regex",
-		"log-format", "max-concurrent-scrapes", "nvidia-resource-names", "switch-devices", "s",
-		"watch-max-keep-age", "watch-max-keep-samples", "web-read-timeout", "web-write-timeout",
-		"xid-count-window-size", "x", "hpc-job-mapping-max-file-bytes", "hpc-job-mapping-max-job-id-bytes",
-		"hpc-job-mapping-max-jobs-per-file", "dcgm-cleanup-timeout", "dcgm-hostengine-unreachable-timeout",
-		"config-file", "f", "collectors", "web-config-file", "pod-resources-kubelet-socket", "hpc-job-mapping-dir":
-		return strings.HasPrefix(flag, "-")
-	default:
-		return false
-	}
-}
-
-// unprotectedBoolOption distinguishes released switches from future flags of unknown arity.
-func unprotectedBoolOption(flag string) bool {
-	switch strings.TrimLeft(flag, "-") {
-	case "help", "h", "version", "v", "enable-exporter-metrics", "kubernetes", "k",
-		"use-old-namespace", "o", "no-hostname", "n", "fake-gpus", "replace-blanks-in-model-name", "rbmn",
-		"debug", "enable-dcgm-log", "container-labels", "kubernetes-virtual-gpus", "dump-enabled",
-		"dump-compression", "kubernetes-enable-dra", "disable-startup-validate", "enable-gpu-bind-unbind-watch",
-		"enable-mig-change-watch", "enable-pprof", "web-systemd-socket":
-		return strings.HasPrefix(flag, "-")
-	default:
-		return false
-	}
 }
 
 // exactOption compares an env or flag value with a managed setting.
