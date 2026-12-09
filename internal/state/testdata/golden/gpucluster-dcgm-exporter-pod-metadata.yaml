@@ -154,6 +154,7 @@ spec:
                 allow:
                 - .*
                 enabled: true
+              pod_resources_socket: /var/lib/kubelet/pod-resources/kubelet.sock
               pod_uid: false
           version: 2
       labels:

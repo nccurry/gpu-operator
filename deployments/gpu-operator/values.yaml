@@ -350,15 +350,6 @@ dcgmExporter:
   # hpcJobMapping:
   #   enabled: true
   #   directory: /var/lib/dcgm-exporter/job-mapping
-  # Enrich GPU metrics with pod metadata (UID, labels).
-  # Both flags are opt-in. When either is true, the operator creates a
-  # cluster-scoped ClusterRole/ClusterRoleBinding granting pods get/list/watch.
-  # Use podLabelAllowlistRegex to bound Prometheus cardinality.
-  enablePodLabels: false
-  enablePodUID: false
-  # podLabelAllowlistRegex:
-  #   - "^app$"
-  #   - "^kueue\\.x-k8s\\.io/.*$"
   service:
     internalTrafficPolicy: Cluster
   serviceMonitor:
@@ -380,29 +371,18 @@ dcgmExporter:
     #   regex: (.+)
     #   targetLabel: namespace
     #   action: replace
-  # DCGM Exporter configuration
-  # This block is used to configure DCGM Exporter to emit a customized list of metrics.
-  # Use "name" to either point to an existing ConfigMap or to create a new one with a
-  # list of configurations (i.e with create=true).
-  # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
-  # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
-  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`.
-  # If `DCGM_EXPORTER_COLLECTORS`, `--collectors`, or `-f` explicitly uses the former
-  # `/etc/dcgm-exporter/dcgm-metrics.csv` path, update the override to the new mount path above.
-  # Use "data" to build an integrated ConfigMap from a set of custom metrics as
-  # part of the chart. An example of some custom metrics are shown below. Note that
-  # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.
+  # Exporter YAML requires DCGM Exporter 4.10.0 or later.
+  # Use config.configMap to reference an immutable ConfigMap in the Operator namespace.
+  # See "Configure DCGM Exporter" in the GPU Operator README.
   # config:
-    # name: custom-dcgm-exporter-metrics
-    # create: true
-    # data: |-
-      # Format
-      # If line starts with a '#' it is considered a comment
-      # DCGM FIELD, Prometheus metric type, help message
+  #   observability:
+  #     logs:
+  #       format: json
 
-      # Clocks
-      # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
-      # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
+  # In ClusterPolicy, set rbac.readPods when exporter YAML enables Pod labels or UIDs.
+  # rbac:
+  #   readPods: true
+
 gfd:
   enabled: true
   repository: nvcr.io/nvidia

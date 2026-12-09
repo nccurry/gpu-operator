@@ -45,6 +45,7 @@ const (
 
 func NewStateDCGMExporter(
 	k8sClient client.Client,
+	configReader client.Reader,
 	namespace string,
 	scheme *runtime.Scheme,
 	manifestDir string) (State, error) {
@@ -54,6 +55,7 @@ func NewStateDCGMExporter(
 	if err != nil {
 		return nil, err
 	}
+	warnings := &dcgmexporter.WarningLog{}
 	return &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
@@ -63,24 +65,31 @@ func NewStateDCGMExporter(
 			spec := cr.Spec.DCGMExporter
 			return spec.Repository, spec.Image, spec.Version
 		},
-		imageEnvName:    dcgmExporterImageEnvName,
-		buildRenderData: buildDCGMExporterRenderData,
+		imageEnvName: dcgmExporterImageEnvName,
+		buildRenderData: func(
+			ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster,
+			imagePath, apiVersion, openshiftVersion string,
+		) (any, error) {
+			return buildDCGMExporterRenderData(ctx, s, configReader, cr, imagePath, apiVersion, openshiftVersion, warnings)
+		},
 	}, nil
 }
 
-func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
+// buildDCGMExporterRenderData resolves exporter settings and supplies the values its manifests need.
+func buildDCGMExporterRenderData(
+	ctx context.Context,
+	s *configurableState,
+	configReader client.Reader,
+	cr *nvidiav1alpha1.GPUCluster,
+	imagePath, apiVersion, openshiftVersion string,
+	warnings *dcgmexporter.WarningLog,
+) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
-	// Use the standalone DCGM Service as the default when the Operator manages it.
+	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
-	}
-
-	// Mount a collector CSV only when the user selects a ConfigMap.
-	metricsConfigName := ""
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		metricsConfigName = spec.MetricsConfig.Name
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
@@ -90,15 +99,14 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	serviceMonitorEnabled := spec.ServiceMonitor != nil &&
-		spec.ServiceMonitor.Enabled != nil && *spec.ServiceMonitor.Enabled
-	if serviceMonitorEnabled && !serviceMonitorCRDServed(s.client) {
+	renderServiceMonitor := spec.ServiceMonitor != nil && spec.ServiceMonitor.IsEnabled()
+	if renderServiceMonitor && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
-		serviceMonitorEnabled = false
+		renderServiceMonitor = false
 	}
 
-	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
+	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(ctx, configReader, s.namespace, imagePath, spec, remoteHostEngine, true)
 	if err != nil {
 		return nil, err
 	}
@@ -106,14 +114,13 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	// The v2 config volume reads the generated YAML from the Pod annotation.
-	// Check the final annotation set before rendering it.
 	if resolvedConfig.ConfigVolume != nil {
-		if err := dcgmexporter.ValidateConfigAnnotation(resolvedConfig.ConfigYAML, podAnnotations); err != nil {
+		if err := dcgmexporter.SetConfigAnnotation(podAnnotations, resolvedConfig.ConfigYAML); err != nil {
 			return nil, err
 		}
-		podAnnotations[dcgmexporter.ConfigAnnotation] = string(resolvedConfig.ConfigYAML)
 	}
+
+	warnings.Log(log.FromContext(ctx), cr, resolvedConfig.Warnings)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -127,10 +134,12 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	daemonsets := cr.Spec.Daemonsets
-	return &dcgmExporterRenderData{
+	metricsVolume, metricsMount := resolvedConfig.MetricsConfigVolume()
+	renderData := &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
 		Env:                          resolvedConfig.Env,
+		Args:                         resolvedConfig.Args,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
@@ -140,18 +149,18 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HPCJobMappingDir:             resolvedConfig.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  resolvedConfig.Options.HostNetwork,
-		MetricsConfigName:            metricsConfigName,
-		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
+		MetricsConfigVolume:          metricsVolume,
+		MetricsConfigMount:           metricsMount,
 		ContainerDefaults:            &resolvedConfig.ContainerDefaults,
-		ServiceMonitorEnabled:        serviceMonitorEnabled,
+		ServiceMonitorEnabled:        renderServiceMonitor,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
-	}, nil
+	}
+	return renderData, nil
 }
 
-// serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
-// ServiceMonitor kind (i.e. the Prometheus Operator CRDs are installed).
+// serviceMonitorCRDServed checks whether the cluster exposes the Prometheus Operator API.
 func serviceMonitorCRDServed(k8sClient client.Client) bool {
 	_, err := k8sClient.RESTMapper().RESTMapping(
 		schema.GroupKind{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}, "v1")

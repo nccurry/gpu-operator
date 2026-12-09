@@ -29,8 +29,6 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-const legacyMetricsPort int32 = 9400
-
 // exporter410Digest identifies the published 4.10.0 image pinned by the OLM bundle.
 const exporter410Digest = "sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed"
 
@@ -65,7 +63,6 @@ func usesDedicatedHealth(image string) bool {
 	}
 
 	version := match[1]
-	// In a paired tag, the second version determines which exporter features are available.
 	if match[2] != "" {
 		version = match[2]
 	}
@@ -78,7 +75,7 @@ func usesDedicatedHealth(image string) bool {
 // Explicit user variables replace the corresponding defaults.
 func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
-		{Name: metricsListenEnvName, Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
+		{Name: metricsListenEnvName, Value: ":" + strconv.Itoa(int(metricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
 		{Name: metricsCollectorsEnvName, Value: options.MetricsFilePath},
 	}
@@ -122,9 +119,47 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 }
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
-func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolvedConfig := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
-	resolvedConfig.ContainerDefaults = exporterProbes(intstr.FromInt32(legacyMetricsPort), "/health", "/health", "")
-	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: legacyMetricsPort}}
-	return resolvedConfig
+func resolveLegacyConfig(options ConfigOptions, spec *gpuv1.DCGMExporterSpec) (ResolvedConfig, error) {
+	resolvedConfig := ResolvedConfig{Options: options}
+	legacyOptions := append(resolvedConfig.sharedOptions(), listenerOption(),
+		protectedOption{
+			envName:      configMapDataEnvName,
+			flags:        configMapDataFlags,
+			managedValue: "none",
+		})
+	if err := resolvedConfig.filterOptions(spec, legacyOptions); err != nil {
+		return ResolvedConfig{}, err
+	}
+
+	resolvedConfig.Options.PodUID = effectiveBoolOption(
+		options.PodUID,
+		resolvedConfig.effectiveArgs,
+		resolvedConfig.effectiveEnv,
+		podUIDEnvName,
+		podUIDFlags...,
+	)
+	resolvedConfig.Options.PodLabels = effectiveBoolOption(
+		options.PodLabels,
+		resolvedConfig.effectiveArgs,
+		resolvedConfig.effectiveEnv,
+		podLabelsEnvName,
+		podLabelsFlags...,
+	)
+
+	hostEngine := options.HostEngine
+	remoteOverride, hasRemoteOverride := effectiveStringOption(
+		resolvedConfig.effectiveArgs, resolvedConfig.effectiveEnv,
+		remoteHostEngineEnvName, remoteHostEngineFlags...,
+	)
+	if hasRemoteOverride {
+		hostEngine = remoteOverride
+	}
+	if isLoopbackHostEngine(hostEngine) {
+		resolvedConfig.Options.HostNetwork = true
+	}
+
+	resolvedConfig.Env = legacyEnv(resolvedConfig.Options, resolvedConfig.Env)
+	resolvedConfig.ContainerDefaults = exporterProbes(intstr.FromInt32(metricsPort), "/health", "/health", "")
+	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: metricsPort}}
+	return resolvedConfig, nil
 }

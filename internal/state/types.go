@@ -100,20 +100,27 @@ type dcgmExporterRenderData struct {
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
 	ResourceClaimAPIVersion string
 
-	Env                          []nvidiav1.EnvVar
-	ConfigVolume                 *corev1.Volume
-	ConfigVolumeMount            *corev1.VolumeMount
-	PodAnnotations               map[string]string
+	Args              []string
+	Env               []nvidiav1.EnvVar
+	ConfigVolume      *corev1.Volume
+	ConfigVolumeMount *corev1.VolumeMount
+	PodAnnotations    map[string]string
+
 	HPCJobMappingDir             string
 	HostPID                      bool
 	HostNetwork                  bool
-	MetricsConfigName            string
-	MetricsConfigMountDirectory  string
+	MetricsConfigVolume          *corev1.Volume
+	MetricsConfigMount           *corev1.VolumeMount
 	ContainerDefaults            *corev1.Container
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
+}
+
+// MarshalLog keeps user-supplied YAML, arguments, and environment values out of debug logs.
+func (d *dcgmExporterRenderData) MarshalLog() any {
+	return "exporter render data omitted"
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It

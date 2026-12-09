@@ -18,10 +18,7 @@ package dcgmexporter
 
 import (
 	"errors"
-	"slices"
 	"strings"
-
-	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
 const (
@@ -117,33 +114,7 @@ func (e *optionExpansion) charge(size int) error {
 	return nil
 }
 
-// expandListenerAddress checks the values available when kubelet expands the listener.
-// An environment value sees earlier variables, while an argument sees the entire environment.
-func expandListenerAddress(address string, fromFlag bool, env []gpuv1.EnvVar) (expandedValue, error) {
-	if !strings.Contains(address, "$") {
-		return expandedValue{value: address, known: true}, nil
-	}
-
-	if !fromFlag {
-		for i, variable := range slices.Backward(env) {
-			if variable.Name == metricsListenEnvName {
-				env = env[:i]
-				break
-			}
-		}
-	}
-
-	expansion := optionExpansion{env: make(map[string]expandedValue)}
-	for _, variable := range env {
-		if err := expansion.charge(len(variable.Name) + 1); err != nil {
-			return expandedValue{}, err
-		}
-		value, err := expansion.expand(variable.Value)
-		if err != nil {
-			return expandedValue{}, err
-		}
-		expansion.env[variable.Name] = value
-	}
-
-	return expansion.expand(address)
+// literalOption escapes a checked value so the kubelet does not expand it a second time.
+func literalOption(value string) string {
+	return strings.ReplaceAll(value, "$", "$$")
 }

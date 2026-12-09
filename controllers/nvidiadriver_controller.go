@@ -399,6 +399,7 @@ func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		nvidiav1alpha1.NVIDIADriverCRDName,
 		r.Namespace,
 		mgr.GetClient(),
+		mgr.GetAPIReader(),
 		mgr.GetScheme())
 	if err != nil {
 		return fmt.Errorf("error creating state manager: %v", err)

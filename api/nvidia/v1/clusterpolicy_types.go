@@ -26,6 +26,7 @@ import (
 	upgrade_v1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -1050,10 +1051,14 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
 	Env []EnvVar `json:"env,omitempty"`
 
-	// Optional: Custom metrics configuration for NVIDIA DCGM Exporter
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
-	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
+	// Config accepts DCGM Exporter options inline or from a configMap in the Operator namespace.
+	// The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Config *apiextensionsv1.JSON `json:"config,omitempty"`
+
+	// RBAC controls the additional permissions for the ClusterPolicy exporter.
+	RBAC *DCGMExporterRBAC `json:"rbac,omitempty"`
 
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1086,7 +1091,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced"
 	HPCJobMapping *DCGMExporterHPCJobMappingConfig `json:"hpcJobMapping,omitempty"`
 
-	// Enable Kubernetes pod labels as Prometheus label dimensions in DCGM exporter metrics.
+	// This setting is deprecated. Use config.sources.kubernetes.pod_labels.enabled.
 	// (Requires cluster-level read access to pods.)
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1094,7 +1099,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:booleanSwitch"
 	EnablePodLabels *bool `json:"enablePodLabels,omitempty"`
 
-	// Enable Kubernetes pod UID as a Prometheus label dimension in DCGM exporter metrics.
+	// This setting is deprecated. Use config.sources.kubernetes.pod_uid.
 	// (Requires cluster-level read access to pods.)
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1102,7 +1107,7 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:booleanSwitch"
 	EnablePodUID *bool `json:"enablePodUID,omitempty"`
 
-	// Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
+	// This setting is deprecated. Use config.sources.kubernetes.pod_labels.allow.
 	// Empty means all pod labels are included.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1129,14 +1134,10 @@ type DCGMExporterHPCJobMappingConfig struct {
 	Directory string `json:"directory,omitempty"`
 }
 
-// DCGMExporterMetricsConfig defines metrics to be collected by NVIDIA DCGM Exporter
-type DCGMExporterMetricsConfig struct {
-	// ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter
-	// +kubebuilder:validation:Optional
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
-	Name string `json:"name,omitempty"`
+// DCGMExporterRBAC controls permissions for the ClusterPolicy exporter.
+type DCGMExporterRBAC struct {
+	// ReadPods grants Pod read access for pod UID and label enrichment.
+	ReadPods bool `json:"readPods,omitempty"`
 }
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter

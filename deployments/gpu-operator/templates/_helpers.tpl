@@ -103,3 +103,36 @@ this name.
 {{- define "gpu-operator.gpucluster-name" -}}
 gpu-cluster
 {{- end }}
+
+{{/*
+Preserve explicitly set legacy fields. Helm consumes the CSV creation keys.
+*/}}
+{{- define "gpu-operator.dcgmExporterConfig" -}}
+{{- $spec := dict -}}
+{{- range $key, $value := pick . "enablePodLabels" "enablePodUID" "podLabelAllowlistRegex" "rbac" -}}
+{{- if ne $value nil -}}
+{{- $_ := set $spec $key $value -}}
+{{- end -}}
+{{- end -}}
+{{- with .config -}}
+{{- include "gpu-operator.validate-exporter-csv-name" . -}}
+{{- with omit . "create" "data" -}}
+{{- $_ := set $spec "config" . -}}
+{{- end -}}
+{{- end -}}
+{{- with $spec -}}
+{{- toYaml . -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Check the name before rendering the legacy metrics ConfigMap. */ -}}
+{{- define "gpu-operator.validate-exporter-csv-name" -}}
+{{- if and (hasKey . "name") (ne .name nil) -}}
+{{- if not (kindIs "string" .name) -}}
+{{- fail "dcgmExporter.config.name must be a valid ConfigMap name" -}}
+{{- end -}}
+{{- if and (ne .name "") (or (gt (len .name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" .name))) -}}
+{{- fail "dcgmExporter.config.name must be a valid ConfigMap name" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

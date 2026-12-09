@@ -45,9 +45,21 @@ spec:
 
   dcgmExporter:
     enabled: true
-    # configmap name for custom dcgm metrics
-    config:
-      name: ""
+    # GPU Operator accepts exporter YAML in config with DCGM Exporter 4.10.0 or later.
+    # config:
+    #   observability:
+    #     logs:
+    #       format: json
+    #       level: debug
+    # Or replace the exporter YAML keys with an immutable ConfigMap reference.
+    # Put the ConfigMap in the GPU Operator namespace. Use a new name for each revision.
+    # config:
+    #   configMap:
+    #     name: dcgm-exporter-config-v1
+    #     key: dcgm-exporter.yaml
+    # Grant Pod read access when exporter YAML enables Pod UID or labels.
+    # rbac:
+    #   readPods: true
 
   gds:
     enabled: false

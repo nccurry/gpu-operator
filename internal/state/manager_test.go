@@ -166,14 +166,14 @@ func TestGetWatchSourcesDeduplicates(t *testing.T) {
 }
 
 func TestNewManagerUnsupportedCRD(t *testing.T) {
-	manager, err := NewManager("UnsupportedKind", "test-ns", nil, runtime.NewScheme())
+	manager, err := NewManager("UnsupportedKind", "test-ns", nil, nil, runtime.NewScheme())
 	require.Error(t, err)
 	assert.Nil(t, manager)
 	assert.Contains(t, err.Error(), "failed to add states: unsupported CRD for state manager factory: UnsupportedKind")
 }
 
 func TestNewStatesUnsupportedCRD(t *testing.T) {
-	states, err := newStates("UnsupportedKind", "test-ns", nil, runtime.NewScheme())
+	states, err := newStates("UnsupportedKind", "test-ns", nil, nil, runtime.NewScheme())
 	require.Error(t, err)
 	assert.Nil(t, states)
 	assert.Contains(t, err.Error(), "unsupported CRD for state manager factory: UnsupportedKind")
@@ -182,7 +182,7 @@ func TestNewStatesUnsupportedCRD(t *testing.T) {
 func TestNewStatesNVIDIADriver(t *testing.T) {
 	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-driver")
 
-	states, err := newStates(nvidiav1alpha1.NVIDIADriverCRDName, "test-ns", nil, runtime.NewScheme())
+	states, err := newStates(nvidiav1alpha1.NVIDIADriverCRDName, "test-ns", nil, nil, runtime.NewScheme())
 	require.Error(t, err)
 	assert.Nil(t, states)
 	assert.Contains(t, err.Error(), "failed to create NVIDIA driver state")
@@ -191,7 +191,7 @@ func TestNewStatesNVIDIADriver(t *testing.T) {
 func TestNewStatesGPUCluster(t *testing.T) {
 	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-dra-driver")
 
-	states, err := newStates(nvidiav1alpha1.GPUClusterCRDName, "test-ns", nil, runtime.NewScheme())
+	states, err := newStates(nvidiav1alpha1.GPUClusterCRDName, "test-ns", nil, nil, runtime.NewScheme())
 	require.Error(t, err)
 	assert.Nil(t, states)
 	assert.Contains(t, err.Error(), "failed to create DRA driver state")
@@ -200,7 +200,7 @@ func TestNewStatesGPUCluster(t *testing.T) {
 func TestNewManagerNVIDIADriver(t *testing.T) {
 	skipIfManifestDirExists(t, "/opt/gpu-operator/manifests/state-driver")
 
-	manager, err := NewManager(nvidiav1alpha1.NVIDIADriverCRDName, "test-ns", nil, runtime.NewScheme())
+	manager, err := NewManager(nvidiav1alpha1.NVIDIADriverCRDName, "test-ns", nil, nil, runtime.NewScheme())
 	require.Error(t, err)
 	assert.Nil(t, manager)
 	assert.Contains(t, err.Error(), "failed to add states: failed to create NVIDIA driver state")

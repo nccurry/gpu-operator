@@ -64,11 +64,12 @@ var clusterPolicyCtrl ClusterPolicyController
 // ClusterPolicyReconciler reconciles a ClusterPolicy object
 type ClusterPolicyReconciler struct {
 	client.Client
-	Log              logr.Logger
-	Scheme           *runtime.Scheme
-	Namespace        string
-	OperatorMetrics  *OperatorMetrics
-	conditionUpdater conditions.Updater
+	Log                  logr.Logger
+	Scheme               *runtime.Scheme
+	Namespace            string
+	OperatorMetrics      *OperatorMetrics
+	conditionUpdater     conditions.Updater
+	exporterConfigReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=nvidia.com,resources=*,verbs=get;list;watch;create;update;patch;delete
@@ -460,6 +461,9 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 	}
 
 	clusterPolicyCtrl.operatorMetrics = r.OperatorMetrics
+
+	// Read the exporter's named ConfigMaps without starting a cache informer.
+	r.exporterConfigReader = mgr.GetAPIReader()
 
 	// initialize condition updater
 	r.conditionUpdater = conditions.NewClusterPolicyUpdater(mgr.GetClient())

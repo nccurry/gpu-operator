@@ -43,8 +43,13 @@ type stateManager struct {
 
 var _ Manager = (*stateManager)(nil)
 
-func NewManager(crdKind string, namespace string, k8sClient client.Client, scheme *runtime.Scheme) (Manager, error) {
-	states, err := newStates(crdKind, namespace, k8sClient, scheme)
+func NewManager(
+	crdKind, namespace string,
+	k8sClient client.Client,
+	apiReader client.Reader,
+	scheme *runtime.Scheme,
+) (Manager, error) {
+	states, err := newStates(crdKind, namespace, k8sClient, apiReader, scheme)
 	if err != nil {
 		return nil, fmt.Errorf("failed to add states: %v", err)
 	}
@@ -115,12 +120,17 @@ func (m *stateManager) SyncState(ctx context.Context, customResource any, infoCa
 	return managerResult
 }
 
-func newStates(crdKind string, namespace string, k8sClient client.Client, scheme *runtime.Scheme) ([]State, error) {
+func newStates(
+	crdKind, namespace string,
+	k8sClient client.Client,
+	apiReader client.Reader,
+	scheme *runtime.Scheme,
+) ([]State, error) {
 	switch crdKind {
 	case nvidiav1alpha1.NVIDIADriverCRDName:
 		return newNVIDIADriverStates(k8sClient, namespace, scheme)
 	case nvidiav1alpha1.GPUClusterCRDName:
-		return newGPUClusterStates(k8sClient, namespace, scheme)
+		return newGPUClusterStates(k8sClient, apiReader, namespace, scheme)
 	default:
 		break
 	}
@@ -137,7 +147,12 @@ func newNVIDIADriverStates(k8sClient client.Client, namespace string, scheme *ru
 }
 
 // newGPUClusterStates returns the states reconciled for a GPUCluster.
-func newGPUClusterStates(k8sClient client.Client, namespace string, scheme *runtime.Scheme) ([]State, error) {
+func newGPUClusterStates(
+	k8sClient client.Client,
+	exporterConfigReader client.Reader,
+	namespace string,
+	scheme *runtime.Scheme,
+) ([]State, error) {
 	operands := []struct {
 		name        string
 		manifestDir string
@@ -145,7 +160,13 @@ func newGPUClusterStates(k8sClient client.Client, namespace string, scheme *runt
 	}{
 		{"DRA driver", "/opt/gpu-operator/manifests/state-dra-driver", NewStateDRADriver},
 		{"DCGM", "/opt/gpu-operator/manifests/state-dcgm", NewStateDCGM},
-		{"DCGM Exporter", "/opt/gpu-operator/manifests/state-dcgm-exporter", NewStateDCGMExporter},
+		{
+			name:        "DCGM Exporter",
+			manifestDir: "/opt/gpu-operator/manifests/state-dcgm-exporter",
+			newState: func(c client.Client, namespace string, scheme *runtime.Scheme, manifestDir string) (State, error) {
+				return NewStateDCGMExporter(c, exporterConfigReader, namespace, scheme, manifestDir)
+			},
+		},
 		{"DRA validator", "/opt/gpu-operator/manifests/state-dra-validation", NewStateDRAValidation},
 	}
 

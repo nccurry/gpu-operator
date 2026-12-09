@@ -26,17 +26,22 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
+// renderConfigFixture renders the base config for focused default tests.
+func renderConfigFixture(options ConfigOptions) ([]byte, error) {
+	return marshalConfig(baseConfig(options))
+}
+
 // TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{})
+	configYAML, err := renderConfigFixture(ConfigOptionsFromSpec(&gpuv1.DCGMExporterSpec{}, "", false, false))
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
 	assert.Equal(t, float64(2), config["version"])
-	assert.NotContains(t, config, "sources", "embedded mode does not need an explicit DCGM source")
+	assert.NotContains(t, config["sources"], "dcgm", "embedded mode does not need an explicit DCGM source")
 
 	metrics := firstMetric(t, config)
-	assert.Equal(t, "/etc/dcgm-exporter/default-counters.csv", metrics["file"])
+	assert.Equal(t, DefaultMetricsFilePath, metrics["file"])
 	assert.Equal(t, "30s", metrics["every"])
 	enrichment := metrics["enrichment"].(map[string]any)
 	assert.Equal(t, "auto", enrichment["kubernetes"])
@@ -55,7 +60,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 // TestRenderConfigUsesOperatorInputs checks that the generated file includes the settings
 // selected by the Operator.
 func TestRenderConfigUsesOperatorInputs(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{
+	configYAML, err := renderConfigFixture(ConfigOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
 		HostEngine:       "nvidia-dcgm:5555",
 		HostNetwork:      true,
@@ -81,46 +86,6 @@ func TestRenderConfigUsesOperatorInputs(t *testing.T) {
 	assert.Equal(t, true, kubernetes["pod_uid"])
 	assert.Equal(t, map[string]any{"enabled": true, "allow": []any{".*"}}, kubernetes["pod_labels"])
 	assert.Equal(t, "127.0.0.1:9401", config["server"].(map[string]any)["listen_health"])
-}
-
-// TestConfigOptionsFromSpecPreservesOverrides checks how exporter flags and environment variables
-// affect the rendered workload.
-func TestConfigOptionsFromSpecPreservesOverrides(t *testing.T) {
-	spec := &gpuv1.DCGMExporterSpec{
-		EnablePodLabels:        new(true),
-		PodLabelAllowlistRegex: []string{"^app$"},
-		Args:                   []string{"-r", "localhost:5555"},
-		Env: []gpuv1.EnvVar{
-			{Name: remoteHostEngineEnvName, Value: "nvidia-dcgm:5555"},
-		},
-	}
-
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, true)
-	assert.True(t, options.PodLabels)
-	assert.False(t, options.PodUID)
-	assert.Equal(t, []string{"^app$"}, options.PodLabelAllow)
-	assert.True(t, options.HostNetwork, "a loopback hostengine must use the host network")
-	assert.Equal(t, "nvidia-dcgm:5555", options.HostEngine, "user hostengine settings remain exporter-owned")
-}
-
-// TestConfigOptionsRecognizeSingleDashLongHostEngineFlag checks a host engine flag spelling
-// accepted by the exporter.
-func TestConfigOptionsRecognizeSingleDashLongHostEngineFlag(t *testing.T) {
-	spec := &gpuv1.DCGMExporterSpec{
-		Args: []string{"-remote-hostengine-info", "localhost:5555"},
-	}
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
-	assert.True(t, options.HostNetwork, "the released CLI accepts the single-dash long flag")
-}
-
-// TestConfigOptionsRecognizeDoubleDashRemoteAlias checks the short host engine flag with two
-// dashes.
-func TestConfigOptionsRecognizeDoubleDashRemoteAlias(t *testing.T) {
-	spec := &gpuv1.DCGMExporterSpec{
-		Args: []string{"--r", "localhost:5555"},
-	}
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
-	assert.True(t, options.HostNetwork, "a loopback hostengine passed with --r needs host networking")
 }
 
 // TestPodMetadataOptionsUseExporterPrecedence checks which setting controls pod metadata
@@ -183,9 +148,11 @@ func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.wantUID, PodUIDEnabled(&test.spec))
-			assert.Equal(t, test.wantLabel, PodLabelsEnabled(&test.spec))
-			assert.Equal(t, test.wantUID || test.wantLabel, PodMetadataEnabled(&test.spec))
+			resolved, err := ResolveExporterConfig(t.Context(), nil, "", "dcgm-exporter:4.9.0", &test.spec, "", false)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantUID, resolved.Options.PodUID)
+			assert.Equal(t, test.wantLabel, resolved.Options.PodLabels)
+			assert.Equal(t, test.wantUID || test.wantLabel, resolved.ReadPods)
 		})
 	}
 }

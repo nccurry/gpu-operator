@@ -467,22 +467,19 @@ spec:
                       type: string
                     type: array
                   config:
-                    description: 'Optional: Custom metrics configuration for NVIDIA
-                      DCGM Exporter'
-                    properties:
-                      name:
-                        description: ConfigMap name with file dcgm-metrics.csv for
-                          metrics to be collected by NVIDIA DCGM Exporter
-                        type: string
+                    description: |-
+                      Config accepts DCGM Exporter options inline or from a configMap in the Operator namespace.
+                      The deprecated name field selects an existing dcgm-metrics.csv ConfigMap.
                     type: object
+                    x-kubernetes-preserve-unknown-fields: true
                   enablePodLabels:
                     description: |-
-                      Enable Kubernetes pod labels as Prometheus label dimensions in DCGM exporter metrics.
+                      This setting is deprecated. Use config.sources.kubernetes.pod_labels.enabled.
                       (Requires cluster-level read access to pods.)
                     type: boolean
                   enablePodUID:
                     description: |-
-                      Enable Kubernetes pod UID as a Prometheus label dimension in DCGM exporter metrics.
+                      This setting is deprecated. Use config.sources.kubernetes.pod_uid.
                       (Requires cluster-level read access to pods.)
                     type: boolean
                   enabled:
@@ -540,11 +537,20 @@ spec:
                     type: array
                   podLabelAllowlistRegex:
                     description: |-
-                      Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
+                      This setting is deprecated. Use config.sources.kubernetes.pod_labels.allow.
                       Empty means all pod labels are included.
                     items:
                       type: string
                     type: array
+                  rbac:
+                    description: RBAC controls the additional permissions for the
+                      ClusterPolicy exporter.
+                    properties:
+                      readPods:
+                        description: ReadPods grants Pod read access for pod UID and
+                          label enrichment.
+                        type: boolean
+                    type: object
                   repository:
                     description: NVIDIA DCGM Exporter image repository
                     type: string

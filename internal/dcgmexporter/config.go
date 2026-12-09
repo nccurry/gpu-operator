@@ -33,7 +33,10 @@ const (
 	// DefaultMetricsFilePath is the default metrics list included in the exporter image.
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
-	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
+	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/" + metricsConfigKey
+
+	// PodResourcesSocket is the kubelet socket inside either exporter container.
+	PodResourcesSocket = "/var/lib/kubelet/pod-resources/kubelet.sock"
 )
 
 const (
@@ -46,14 +49,15 @@ const (
 
 // ConfigOptions contains settings that the Operator owns in exporter config.
 type ConfigOptions struct {
-	MetricsFilePath  string
-	HostEngine       string
-	HostNetwork      bool
-	PodUID           bool
-	PodLabels        bool
-	PodLabelAllow    []string
-	DRA              bool
-	HPCJobMappingDir string
+	MetricsFilePath   string
+	MetricsConfigName string
+	HostEngine        string
+	HostNetwork       bool
+	PodUID            bool
+	PodLabels         bool
+	PodLabelAllow     []string
+	DRA               bool
+	HPCJobMappingDir  string
 }
 
 // newDefaultConfig returns a fresh set of static defaults for workload settings to modify.
@@ -81,38 +85,29 @@ func newDefaultConfig() map[string]any {
 	}
 }
 
-// RenderConfig applies workload settings to the v2 defaults and marshals the result.
-func RenderConfig(options ConfigOptions) ([]byte, error) {
+// baseConfig adds settings selected for this workload before the user overlay is applied.
+func baseConfig(options ConfigOptions) map[string]any {
 	config := newDefaultConfig()
 	metric := config["metrics"].([]any)[0].(map[string]any)
-	metricsFile := options.MetricsFilePath
-	if metricsFile == "" {
-		metricsFile = DefaultMetricsFilePath
-	}
-	metric["file"] = metricsFile
-	enrichment := metric["enrichment"].(map[string]any)
+	// The legacy environment path uses the same resolved collector file.
+	metric["file"] = options.MetricsFilePath
+	enrichment := nestedMap(metric, "enrichment")
 
-	sources := map[string]any{}
+	kubernetes := map[string]any{"pod_resources_socket": PodResourcesSocket}
+	sources := map[string]any{"kubernetes": kubernetes}
 	if options.HostEngine != "" {
 		sources["dcgm"] = map[string]any{"hostengine": options.HostEngine}
 	}
-
-	if options.PodUID || options.PodLabels {
-		allow := append([]string{}, options.PodLabelAllow...)
-		// Users who enabled labels without an allowlist previously received every label.
-		if options.PodLabels && len(allow) == 0 {
-			allow = []string{".*"}
+	if options.PodUID || options.PodLabels || len(options.PodLabelAllow) > 0 {
+		kubernetes["pod_uid"] = options.PodUID
+		labels := map[string]any{"enabled": options.PodLabels}
+		if len(options.PodLabelAllow) > 0 {
+			labels["allow"] = append([]string(nil), options.PodLabelAllow...)
+		} else if options.PodLabels {
+			labels["allow"] = []string{".*"}
 		}
-		sources["kubernetes"] = map[string]any{
-			"pod_uid": options.PodUID,
-			"pod_labels": map[string]any{
-				"enabled": options.PodLabels,
-				"allow":   allow,
-			},
-		}
+		kubernetes["pod_labels"] = labels
 	}
-
-	// DRA uses Kubernetes ResourceSlices to map allocated devices to the GPUs the exporter sees.
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
@@ -122,13 +117,9 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 		sources["hpc_jobs"] = map[string]any{"mapping_dir": options.HPCJobMappingDir}
 		enrichment["hpc_jobs"] = "auto"
 	}
+	config["sources"] = sources
 
-	if len(sources) > 0 {
-		config["sources"] = sources
-	}
-
-	outputs := config["outputs"].(map[string]any)
-	prometheus := outputs["prometheus"].(map[string]any)
+	prometheus := nestedMap(nestedMap(config, "outputs"), "prometheus")
 	prometheus["listen"] = fmt.Sprintf(":%d", metricsPort)
 
 	healthListen := fmt.Sprintf(":%d", HealthPort)
@@ -136,8 +127,14 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	if options.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
-	config["server"] = map[string]any{"listen_health": healthListen}
+	server := map[string]any{"listen_health": healthListen}
+	config["server"] = server
 
+	return config
+}
+
+// marshalConfig formats the config projected from the Pod annotation.
+func marshalConfig(config map[string]any) ([]byte, error) {
 	data, err := yaml.Marshal(config)
 	if err != nil {
 		return nil, fmt.Errorf("marshal dcgm-exporter configuration: %w", err)
@@ -158,13 +155,8 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if spec == nil {
 		return options
 	}
-
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		options.MetricsFilePath = CustomMetricsFilePath
-	}
-
-	options.PodUID = PodUIDEnabled(spec)
-	options.PodLabels = PodLabelsEnabled(spec)
+	options.PodUID = spec.IsPodUIDEnabled()
+	options.PodLabels = spec.IsPodLabelsEnabled()
 	options.PodLabelAllow = append([]string(nil), spec.PodLabelAllowlistRegex...)
 
 	if spec.IsHPCJobMappingEnabled() {
@@ -174,56 +166,13 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 		}
 	}
 
-	remoteHostEngine := hostEngine
-	remoteOverride, _, hasRemoteOverride := effectiveStringOption(
-		spec.Args, spec.Env, remoteHostEngineEnvName,
-		"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r",
-	)
-	if hasRemoteOverride {
-		remoteHostEngine = remoteOverride
-	}
-
-	// A Pod can reach a host engine on the node's loopback address only with host networking.
-	if isLoopbackHostEngine(remoteHostEngine) {
-		options.HostNetwork = true
-	}
 	return options
-}
-
-// PodUIDEnabled returns whether the effective exporter settings enable pod UID enrichment.
-// Command-line flags take precedence over environment variables, which take
-// precedence over the typed Operator field.
-func PodUIDEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	return effectiveBoolOption(
-		spec.IsPodUIDEnabled(), spec.Args, spec.Env, podUIDEnvName,
-		"--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid",
-	)
-}
-
-// PodLabelsEnabled returns whether the effective exporter settings enable pod-label enrichment.
-// Command-line flags take precedence over environment variables, which take
-// precedence over the typed Operator field.
-func PodLabelsEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	return effectiveBoolOption(
-		spec.IsPodLabelsEnabled(), spec.Args, spec.Env, podLabelsEnvName,
-		"--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels",
-	)
-}
-
-// PodMetadataEnabled reports whether either effective pod metadata option is enabled.
-func PodMetadataEnabled(spec *gpuv1.DCGMExporterSpec) bool {
-	return PodUIDEnabled(spec) || PodLabelsEnabled(spec)
 }
 
 // isLoopbackHostEngine checks whether reaching a host engine requires access to the node's
 // loopback network.
 func isLoopbackHostEngine(address string) bool {
+	address = strings.TrimSpace(address)
 	if scheme, rest, ok := strings.Cut(address, "://"); ok {
 		if scheme != "tcp" {
 			return false

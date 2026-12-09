@@ -327,6 +327,7 @@ func (r *GPUClusterReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Ma
 		nvidiav1alpha1.GPUClusterCRDName,
 		r.Namespace,
 		mgr.GetClient(),
+		mgr.GetAPIReader(),
 		mgr.GetScheme())
 	if err != nil {
 		return fmt.Errorf("error creating state manager: %w", err)
