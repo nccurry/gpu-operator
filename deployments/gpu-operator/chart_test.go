@@ -182,3 +182,55 @@ operator:
 		})
 	}
 }
+
+// TestDaemonSetRollingUpdateValues checks the default and numeric Helm override in both CRs.
+func TestDaemonSetRollingUpdateValues(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for kind, gpuCluster := range map[string]bool{"ClusterPolicy": false, "GPUCluster": true} {
+		t.Run(kind, func(t *testing.T) {
+			for _, example := range []struct{ name, values, want string }{
+				{"default", "", ""},
+				{"count", "daemonsets: {rollingUpdate: {maxUnavailable: 2}}", "2"},
+				{"percentage", "daemonsets: {rollingUpdate: {maxUnavailable: '25%'}}", "25%"},
+			} {
+				t.Run(example.name, func(t *testing.T) {
+					values := fmt.Sprintf(`
+clusterPolicy: {deployCR: %t}
+gpuCluster: {deployCR: %t}
+driver: {nvidiaDriverCRD: {enabled: true}}
+%s
+`, !gpuCluster, gpuCluster, example.values)
+					cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-",
+						"--api-versions", "resource.k8s.io/v1/DeviceClass")
+					cmd.Stdin = strings.NewReader(values)
+					out, err := cmd.CombinedOutput()
+					require.NoError(t, err, string(out))
+
+					var matches int
+					for doc := range strings.SplitSeq(string(out), "\n---\n") {
+						var metadata metav1.PartialObjectMetadata
+						require.NoError(t, yaml.Unmarshal([]byte(doc), &metadata))
+						if metadata.Kind != kind {
+							continue
+						}
+
+						var cr struct {
+							Spec struct {
+								Daemonsets struct {
+									RollingUpdate struct{ MaxUnavailable any }
+								}
+							}
+						}
+						require.NoError(t, yaml.Unmarshal([]byte(doc), &cr))
+						require.Equal(t, example.want, cr.Spec.Daemonsets.RollingUpdate.MaxUnavailable)
+						matches++
+					}
+					require.Equal(t, 1, matches)
+				})
+			}
+		})
+	}
+}

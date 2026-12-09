@@ -306,8 +306,8 @@ spec:
                   priorityClassName:
                     type: string
                   rollingUpdate:
-                    description: 'Optional: Configuration for rolling update of all
-                      DaemonSet pods'
+                    description: RollingUpdate configures rolling updates for operands.
+                      Each workload keeps its default when omitted.
                     properties:
                       maxUnavailable:
                         type: string
@@ -354,6 +354,8 @@ spec:
                     type: array
                   updateStrategy:
                     default: RollingUpdate
+                    description: UpdateStrategy controls operand DaemonSet rollouts.
+                      The NVIDIA driver always uses OnDelete.
                     enum:
                     - RollingUpdate
                     - OnDelete

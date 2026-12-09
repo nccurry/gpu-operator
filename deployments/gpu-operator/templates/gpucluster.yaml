@@ -133,5 +133,11 @@ spec:
     {{- if .Values.hostPaths.kubeletRootDir }}
     kubeletRootDir: {{ .Values.hostPaths.kubeletRootDir }}
     {{- end }}
-  daemonsets: {{ toYaml .Values.daemonsets | nindent 4 }}
+  {{- $daemonsets := deepCopy .Values.daemonsets }}
+  {{- with $daemonsets.rollingUpdate }}
+  {{- if hasKey . "maxUnavailable" }}
+  {{- $_ := set . "maxUnavailable" (toString .maxUnavailable) }}
+  {{- end }}
+  {{- end }}
+  daemonsets: {{ toYaml $daemonsets | nindent 4 }}
 {{- end }}
