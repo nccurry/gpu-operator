@@ -336,6 +336,7 @@ dcgm:
 
 dcgmExporter:
   enabled: true
+  # Annotations for DCGM Exporter pods.
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
@@ -366,6 +367,8 @@ dcgmExporter:
     name: ""
     key: ""
   service:
+    # Annotations for the DCGM Exporter Service.
+    annotations: {}
     internalTrafficPolicy: Cluster
   # serviceMonitor also takes scheme, tlsConfig and basicAuth for scraping over HTTPS.
   serviceMonitor:

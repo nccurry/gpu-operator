@@ -19,14 +19,18 @@ package state
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
@@ -80,7 +84,9 @@ type dcgmExporterState struct {
 }
 
 // Sync refuses to overwrite a generated config ConfigMap that this GPUCluster does not
-// control, and deletes an owned one that is no longer needed.
+// control, and deletes an owned one that is no longer needed. It runs these checks before
+// it changes any object, and syncs the objects itself instead of calling
+// configurableState.Sync so that the update can require the checked ConfigMap UID.
 func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
 	cr, ok := customResource.(*nvidiav1alpha1.GPUCluster)
 	if !ok {
@@ -93,24 +99,46 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 		if err != nil {
 			return SyncStateNotReady, err
 		}
-		usesConfigFile = !dcgmexporter.IsLegacyImage(imagePath)
-		if !usesConfigFile {
+		legacy, versionKnown := dcgmexporter.ImageMode(imagePath)
+		usesConfigFile = !legacy
+		if legacy {
 			// Fail before any change, so a running exporter keeps its config.
 			if err := dcgmexporter.CheckLegacyImageConfig(cr.Spec.DCGMExporter); err != nil {
 				return SyncStateNotReady, err
 			}
+		} else if !versionKnown {
+			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
 		}
 	}
 
+	var configMapUID types.UID
 	if usesConfigFile {
-		if err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr); err != nil {
+		if err := dcgmexporter.CheckArgs(cr.Spec.DCGMExporter.Args); err != nil {
 			return SyncStateNotReady, err
 		}
+		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)
+		if err != nil {
+			return SyncStateNotReady, err
+		}
+		configMapUID = uid
 	} else if err := dcgmexporter.DeleteOwnedConfigMap(ctx, s.client, s.namespace, cr); err != nil {
 		return SyncStateNotReady, fmt.Errorf("failed to delete the generated dcgm-exporter config: %w", err)
 	}
 
-	return s.configurableState.Sync(ctx, cr, infoCatalog)
+	objs, err := s.getManifestObjects(ctx, cr, infoCatalog)
+	if err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to create k8s objects from manifests: %w", err)
+	}
+	if len(objs) == 0 {
+		return s.handleStateObjectsDeletion(ctx)
+	}
+	for _, obj := range objs {
+		if obj.GetKind() == "ConfigMap" && obj.GetName() == dcgmexporter.ConfigMapName {
+			// The API server rejects the update if the ConfigMap was replaced after the check.
+			obj.SetUID(configMapUID)
+		}
+	}
+	return s.syncObjects(ctx, cr, objs)
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
@@ -120,6 +148,17 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
+	}
+
+	legacy := dcgmexporter.IsLegacyImage(imagePath)
+	if !legacy {
+		if env, dropped := dcgmexporter.DropManagedEnv(spec.Env); len(dropped) > 0 {
+			// Work on a copy so the cached CR is not changed.
+			spec = spec.DeepCopy()
+			spec.Env = env
+			log.FromContext(ctx).V(consts.LogLevelInfo).Info(
+				"Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
+		}
 	}
 
 	// Use the image's default CSV unless the user selects a custom ConfigMap.
@@ -166,7 +205,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
+	serviceAnnotations := map[string]string{"prometheus.io/scrape": "true"}
 	if spec.ServiceSpec != nil {
+		maps.Copy(serviceAnnotations, spec.ServiceSpec.Annotations)
 		if spec.ServiceSpec.Type != "" {
 			serviceType = string(spec.ServiceSpec.Type)
 		}
@@ -177,7 +218,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
 	generatedConfig, generatedConfigHash, webConfigSecretName := "", "", ""
-	if !dcgmexporter.IsLegacyImage(imagePath) {
+	if !legacy {
 		data, err := dcgmexporter.RenderConfig(spec, dcgmexporter.RenderOptions{
 			HostEngine: remoteHostEngine, HostNetwork: spec.IsHostNetworkEnabled(), DRA: true,
 		})
@@ -190,6 +231,48 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
+	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+	// Env vars override the generated config file, so set the settings as env vars only
+	// for older exporters.
+	env := []corev1.EnvVar{nodeName}
+	if legacy {
+		env = []corev1.EnvVar{
+			{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+			{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+			{Name: "DCGM_EXPORTER_COLLECTORS", Value: collectors},
+			nodeName,
+		}
+		if remoteHostEngine != "" {
+			env = append(env, corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: remoteHostEngine})
+		}
+		if hpcJobMappingDir != "" {
+			env = append(env, corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: hpcJobMappingDir})
+		}
+		// The kubelet reports DRA-allocated devices as (pool, device) names rather
+		// than GPU UUIDs, so the exporter needs the ResourceSlice informer to resolve
+		// them. Without this the metrics carry no pod, namespace or container label.
+		env = append(env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
+		if spec.IsPodLabelsEnabled() {
+			env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"})
+		}
+		if spec.IsPodUIDEnabled() {
+			env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"})
+		}
+		if len(spec.PodLabelAllowlistRegex) > 0 {
+			env = append(env, corev1.EnvVar{
+				Name:  "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
+				Value: strings.Join(spec.PodLabelAllowlistRegex, ","),
+			})
+		}
+	}
+	env = mergeEnv(env, spec.Env)
+	if !legacy {
+		// DropManagedEnv removed any user config file setting, so this one is the only one.
+		env = append(env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath})
+	}
+
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
@@ -197,12 +280,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		RemoteHostEngine:             remoteHostEngine,
-		Collectors:                   collectors,
+		Env:                          env,
 		HPCJobMappingDir:             hpcJobMappingDir,
-		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
-		EnablePodLabels:              spec.IsPodLabelsEnabled(),
-		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
@@ -212,9 +291,40 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		WebConfigSecretName:          webConfigSecretName,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
+		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil
+}
+
+// mergeEnv applies user env to the operator's env. Each operator variable the user also
+// sets is dropped, and the user's variables follow in the order given, so the container
+// never carries two entries with the same name. Keeping the user's order matters because
+// the kubelet expands $(VAR) only from variables defined earlier in the list.
+func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
+	userNames := make(map[string]bool, len(userEnv))
+	for _, u := range userEnv {
+		userNames[u.Name] = true
+	}
+	merged := make([]corev1.EnvVar, 0, len(env)+len(userEnv))
+	for _, e := range env {
+		if !userNames[e.Name] {
+			merged = append(merged, e)
+		}
+	}
+	// A name the user lists twice keeps its first position and its last value, so it
+	// still appears once.
+	userIndex := make(map[string]int, len(userEnv))
+	for _, u := range userEnv {
+		override := corev1.EnvVar{Name: u.Name, Value: u.Value}
+		if i, ok := userIndex[u.Name]; ok {
+			merged[i] = override
+			continue
+		}
+		userIndex[u.Name] = len(merged)
+		merged = append(merged, override)
+	}
+	return merged
 }
 
 // serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
