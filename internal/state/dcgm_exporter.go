@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -30,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
@@ -45,10 +43,7 @@ const (
 	// hostengine Service (manifests/state-dcgm/0600_service.yaml).
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
-	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
-	dcgmExporterCustomCollectorsKey   = "dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
-	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 )
 
 func NewStateDCGMExporter(
@@ -146,48 +141,16 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
-	remoteHostEngine := ""
+	opts := dcgmexporter.RenderOptions{HostNetwork: spec.IsHostNetworkEnabled(), DRA: true}
 	if dcgmEnabled(cr) {
-		remoteHostEngine = dcgmRemoteHostEngine
+		opts.HostEngine = dcgmRemoteHostEngine
 	}
-
+	settings := dcgmexporter.Resolve(spec, opts)
 	legacy := dcgmexporter.IsLegacyImage(imagePath)
-	if !legacy {
-		if env, dropped := dcgmexporter.DropManagedEnv(spec.Env); len(dropped) > 0 {
-			// Work on a copy so the cached CR is not changed.
-			spec = spec.DeepCopy()
-			spec.Env = env
-			// Debug level: this repeats on every reconcile while the values stay in the CR.
-			log.FromContext(ctx).V(consts.LogLevelDebug).Info(
-				"Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
-		}
-	}
 
-	// Use the image's default CSV unless the user selects a custom ConfigMap.
-	collectors := dcgmExporterDefaultCollectors
 	metricsConfigName := ""
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
+	if spec.MetricsConfig != nil {
 		metricsConfigName = spec.MetricsConfig.Name
-		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
-
-		// Keep existing values working after the custom CSV moved to its own directory.
-		// Work on a copy so the cached CR is not changed.
-		spec = spec.DeepCopy()
-		for i, env := range spec.Env {
-			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
-				spec.Env[i].Value = collectors
-				log.FromContext(ctx).V(consts.LogLevelDebug).Info(
-					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", collectors)
-			}
-		}
-	}
-
-	hpcJobMappingDir := ""
-	if spec.IsHPCJobMappingEnabled() {
-		hpcJobMappingDir = spec.GetHPCJobMappingDirectory()
-		if hpcJobMappingDir == "" {
-			hpcJobMappingDir = dcgmExporterDefaultJobMappingDir
-		}
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
@@ -220,53 +183,25 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
 	generatedConfig, generatedConfigHash := "", ""
+	env := settings.Env()
+	userEnv := spec.Env
 	if !legacy {
-		data, err := dcgmexporter.RenderConfig(spec, dcgmexporter.RenderOptions{
-			HostEngine: remoteHostEngine, HostNetwork: spec.IsHostNetworkEnabled(), DRA: true,
-		})
+		data, err := dcgmexporter.RenderConfig(spec, opts)
 		if err != nil {
 			return nil, err
 		}
 		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
-	}
 
-	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
-		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
-	}}
-	// Env vars override the generated config file, so set the settings as env vars only
-	// for older exporters.
-	env := []corev1.EnvVar{nodeName}
-	if legacy {
-		env = []corev1.EnvVar{
-			{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
-			{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
-			{Name: "DCGM_EXPORTER_COLLECTORS", Value: collectors},
-			nodeName,
-		}
-		if remoteHostEngine != "" {
-			env = append(env, corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: remoteHostEngine})
-		}
-		if hpcJobMappingDir != "" {
-			env = append(env, corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: hpcJobMappingDir})
-		}
-		// The kubelet reports DRA-allocated devices as (pool, device) names rather
-		// than GPU UUIDs, so the exporter needs the ResourceSlice informer to resolve
-		// them. Without this the metrics carry no pod, namespace or container label.
-		env = append(env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
-		if spec.IsPodLabelsEnabled() {
-			env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"})
-		}
-		if spec.IsPodUIDEnabled() {
-			env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"})
-		}
-		if len(spec.PodLabelAllowlistRegex) > 0 {
-			env = append(env, corev1.EnvVar{
-				Name:  "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
-				Value: strings.Join(spec.PodLabelAllowlistRegex, ","),
-			})
+		// Env vars override the generated config file, so set only the node name.
+		env = []corev1.EnvVar{dcgmexporter.NodeNameEnv()}
+		var dropped []string
+		if userEnv, dropped = dcgmexporter.DropManagedEnv(userEnv); len(dropped) > 0 {
+			// Debug level: this repeats on every reconcile while the values stay in the CR.
+			log.FromContext(ctx).V(consts.LogLevelDebug).Info(
+				"Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
 		}
 	}
-	env = mergeEnv(env, spec.Env)
+	env = settings.MergeUserEnv(env, userEnv, log.FromContext(ctx))
 	if !legacy {
 		// DropManagedEnv removed any user config file setting, so this one is the only one.
 		env = append(env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath})
@@ -280,7 +215,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
 		Env:                          env,
-		HPCJobMappingDir:             hpcJobMappingDir,
+		HPCJobMappingDir:             settings.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
@@ -293,27 +228,6 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil
-}
-
-// mergeEnv applies user env to the operator's env. Each operator variable the user also
-// sets is dropped, so the user's entry is not a second one with the same name, and the
-// user's variables follow in the order given. Keeping the user's order matters because
-// the kubelet expands $(VAR) only from variables defined earlier in the list.
-func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
-	userNames := make(map[string]bool, len(userEnv))
-	for _, u := range userEnv {
-		userNames[u.Name] = true
-	}
-	merged := make([]corev1.EnvVar, 0, len(env)+len(userEnv))
-	for _, e := range env {
-		if !userNames[e.Name] {
-			merged = append(merged, e)
-		}
-	}
-	for _, u := range userEnv {
-		merged = append(merged, corev1.EnvVar{Name: u.Name, Value: u.Value})
-	}
-	return merged
 }
 
 // serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
