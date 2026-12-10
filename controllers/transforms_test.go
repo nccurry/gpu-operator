@@ -1626,8 +1626,8 @@ func TestTransformDCGMExporter(t *testing.T) {
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
 				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 					{Name: "foo", Value: "bar"},
+					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 				},
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(true).WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
 		},
@@ -2021,6 +2021,81 @@ func TestTransformDCGMExporter(t *testing.T) {
 			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
 			require.NoError(t, err)
 			require.EqualValues(t, tc.expectedDs.DaemonSet, tc.ds.DaemonSet)
+		})
+	}
+}
+
+func TestTransformDCGMExporterUserEnv(t *testing.T) {
+	nodeName := corev1.EnvVar{
+		Name: "NODE_NAME",
+		ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+		},
+	}
+	templateEnv := []corev1.EnvVar{
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+		{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"},
+		nodeName,
+	}
+
+	testCases := map[string]struct {
+		userEnv     []gpuv1.EnvVar
+		expectedEnv []corev1.EnvVar
+	}{
+		"user variables follow the operator's": {
+			userEnv: []gpuv1.EnvVar{{Name: "foo", Value: "bar"}},
+			expectedEnv: append(append([]corev1.EnvVar{}, templateEnv...),
+				corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+				corev1.EnvVar{Name: "foo", Value: "bar"}),
+		},
+		"an override moves to the user's position so later references expand": {
+			userEnv: []gpuv1.EnvVar{
+				{Name: "CONFIG_DIR", Value: "/etc/custom"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(CONFIG_DIR)/counters.csv"},
+			},
+			expectedEnv: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+				nodeName,
+				{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+				{Name: "CONFIG_DIR", Value: "/etc/custom"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(CONFIG_DIR)/counters.csv"},
+			},
+		},
+		"a user NODE_NAME replaces the field reference": {
+			userEnv: []gpuv1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
+			expectedEnv: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"},
+				{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+				{Name: "NODE_NAME", Value: "node-a"},
+			},
+		},
+		"a user value replaces one the operator set": {
+			userEnv: []gpuv1.EnvVar{{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "dcgm.example:5555"}},
+			expectedEnv: append(append([]corev1.EnvVar{}, templateEnv...),
+				corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "dcgm.example:5555"}),
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			ds := NewDaemonset().WithContainer(corev1.Container{
+				Name: "dcgm-exporter",
+				Env:  append([]corev1.EnvVar{}, templateEnv...),
+			})
+			cpSpec := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository: "nvcr.io/nvidia/cloud-native",
+					Image:      "dcgm-exporter",
+					Version:    "v1.0.0",
+					Env:        tc.userEnv,
+				},
+				DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(true)},
+			}
+
+			err := TransformDCGMExporter(ds.DaemonSet, cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedEnv, ds.Spec.Template.Spec.Containers[0].Env)
 		})
 	}
 }

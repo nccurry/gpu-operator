@@ -1802,11 +1802,33 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	for _, env := range config.DCGMExporter.Env {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, env.Value)
-	}
+	applyUserEnvInOrder(&(obj.Spec.Template.Spec.Containers[0]), config.DCGMExporter.Env)
 
 	return nil
+}
+
+// applyUserEnvInOrder drops each container variable the user also sets, then appends the
+// user's variables in the order given. Replacing a value in place would leave the user's
+// entry at the template's position, where a $(VAR) reference to a variable the user
+// defines later does not expand, and would keep a template valueFrom beside the user's value.
+func applyUserEnvInOrder(c *corev1.Container, userEnv []gpuv1.EnvVar) {
+	if len(userEnv) == 0 {
+		return
+	}
+	userNames := make(map[string]bool, len(userEnv))
+	for _, env := range userEnv {
+		userNames[env.Name] = true
+	}
+	merged := make([]corev1.EnvVar, 0, len(c.Env)+len(userEnv))
+	for _, env := range c.Env {
+		if !userNames[env.Name] {
+			merged = append(merged, env)
+		}
+	}
+	for _, env := range userEnv {
+		merged = append(merged, corev1.EnvVar{Name: env.Name, Value: env.Value})
+	}
+	c.Env = merged
 }
 
 // dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes
