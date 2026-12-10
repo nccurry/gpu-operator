@@ -1747,10 +1747,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	if config.DCGMExporter.IsPodUIDEnabled() {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodUIDEnvName, "true")
 	}
-	if len(config.DCGMExporter.PodLabelAllowlistRegex) > 0 {
+	if allowlist := config.DCGMExporter.PodLabelAllowlist(); len(allowlist) > 0 {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]),
 			DCGMExporterPodLabelAllowlistEnvName,
-			strings.Join(config.DCGMExporter.PodLabelAllowlistRegex, ","))
+			strings.Join(allowlist, ","))
 	}
 
 	// Override the base asset's automountServiceAccountToken=false when the
