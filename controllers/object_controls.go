@@ -112,8 +112,6 @@ const (
 	ValidatorRuntimeClassEnvName = "VALIDATOR_RUNTIME_CLASS"
 	// MigStrategyEnvName indicates env name for passing MIG strategy
 	MigStrategyEnvName = "MIG_STRATEGY"
-	// MigPartedDefaultConfigMapName indicates name of ConfigMap containing default mig-parted config
-	MigPartedDefaultConfigMapName = "default-mig-parted-config"
 	// MigDefaultGPUClientsConfigMapName indicates name of ConfigMap containing default gpu-clients
 	MigDefaultGPUClientsConfigMapName = "default-gpu-clients"
 	// DCGMRemoteEngineEnvName indicates env name to specify remote DCGM host engine ip:port
@@ -179,6 +177,8 @@ const (
 	PodControllerRevisionHashLabelKey = "controller-revision-hash"
 	// DefaultCCModeEnvName is the name of the envvar for configuring default CC mode on all compatible GPUs on the node
 	DefaultCCModeEnvName = "DEFAULT_CC_MODE"
+	// GPUConfigClusterDocumentEnvName is the name of the GPU configuration manager envvar for the ConfigMap with the GPU settings for all nodes
+	GPUConfigClusterDocumentEnvName = "GPU_CONFIG_CLUSTER_DOCUMENT"
 	// OpenKernelModulesEnabledEnvName is the name of the driver-container envvar for enabling open GPU kernel module support
 	OpenKernelModulesEnabledEnvName = "OPEN_KERNEL_MODULES_ENABLED"
 	// KernelModuleTypeEnvName is the name of the driver-container envvar to set the desired kernel module type
@@ -439,14 +439,6 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 		return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{EnsureAbsent: true})
 	}
 
-	// avoid creating default 'mig-parted-config' ConfigMap if custom one is provided
-	if obj.Name == MigPartedDefaultConfigMapName {
-		if name, isCustom := gpuv1.GetConfigMapName(config.MIGManager.Config, MigPartedDefaultConfigMapName); isCustom {
-			logger.Info("Not creating resource, custom ConfigMap provided", "Name", name)
-			return gpuv1.Ready, nil
-		}
-	}
-
 	// avoid creating default 'gpu-clients' ConfigMap if custom one is provided
 	if obj.Name == MigDefaultGPUClientsConfigMapName {
 		if name, isCustom := gpuv1.GetConfigMapName(config.MIGManager.GPUClientsConfig, MigDefaultGPUClientsConfigMapName); isCustom {
@@ -574,6 +566,7 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 		"nvidia-operator-validator":                   TransformValidator,
 		"nvidia-sandbox-validator":                    TransformSandboxValidator,
 		"nvidia-cc-manager":                           TransformCCManager,
+		"nvidia-gpu-config-manager":                   TransformGPUConfigManager,
 	}
 
 	t, ok := transformations[obj.Name]
@@ -1901,6 +1894,12 @@ func TransformDCGM(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n Clu
 
 // TransformMIGManager transforms MIG Manager daemonset with required config as per ClusterPolicy
 func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
+	migManagerContainerName := "nvidia-mig-manager"
+	migManagerMainContainer := findContainerByName(obj.Spec.Template.Spec.Containers, migManagerContainerName)
+	if migManagerMainContainer == nil {
+		return fmt.Errorf("failed to find mig-manager container %q", migManagerContainerName)
+	}
+
 	// update validation container
 	err := transformValidationInitContainer(obj, config)
 	if err != nil {
@@ -1912,10 +1911,10 @@ func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec,
 	if err != nil {
 		return err
 	}
-	obj.Spec.Template.Spec.Containers[0].Image = image
+	migManagerMainContainer.Image = image
 
 	// update image pull policy
-	obj.Spec.Template.Spec.Containers[0].ImagePullPolicy = gpuv1.ImagePullPolicy(config.MIGManager.ImagePullPolicy)
+	migManagerMainContainer.ImagePullPolicy = gpuv1.ImagePullPolicy(config.MIGManager.ImagePullPolicy)
 
 	// set image pull secrets
 	if len(config.MIGManager.ImagePullSecrets) > 0 {
@@ -1933,35 +1932,28 @@ func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec,
 
 	// set arguments if specified for mig-manager container
 	if len(config.MIGManager.Args) > 0 {
-		obj.Spec.Template.Spec.Containers[0].Args = config.MIGManager.Args
+		migManagerMainContainer.Args = config.MIGManager.Args
 	}
 
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
-	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
+	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, migManagerMainContainer.Name)
 
-	// Set ConfigMap name for mig-parted-config volume
+	// mount custom mig-parted config if provided
 	hasCustomConfig := config.MIGManager.Config != nil && config.MIGManager.Config.Name != ""
-	for i, vol := range obj.Spec.Template.Spec.Volumes {
-		if !strings.Contains(vol.Name, "mig-parted-config") {
-			continue
-		}
-		name, _ := gpuv1.GetConfigMapName(config.MIGManager.Config, MigPartedDefaultConfigMapName)
-		obj.Spec.Template.Spec.Volumes[i].ConfigMap.Name = name
-		if !hasCustomConfig {
-			// When using the default ConfigMap, remap config.yaml to config-default.yaml so MIG manager can
-			// distinguish it from a user-supplied custom config. MIG manager uses config-default.yaml
-			// as fallback when dynamic MIG profile discovery fails.
-			obj.Spec.Template.Spec.Volumes[i].ConfigMap.Items = []corev1.KeyToPath{
-				{Key: "config.yaml", Path: "config-default.yaml"},
-			}
-		}
-		break
-	}
-
 	if hasCustomConfig {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "CONFIG_FILE", "/mig-parted-config/config.yaml")
-	} else {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DEFAULT_CONFIG_FILE", "/mig-parted-config/config-default.yaml")
+		migConfigVolume := createConfigMapVolume(config.MIGManager.Config.Name, nil)
+		migConfigVolume.Name = "mig-parted-config"
+		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, migConfigVolume)
+
+		migConfigMount := corev1.VolumeMount{
+			Name:      "mig-parted-config",
+			MountPath: "/mig-parted-config",
+			ReadOnly:  true,
+		}
+		migManagerMainContainer.VolumeMounts = append(migManagerMainContainer.VolumeMounts, migConfigMount)
+
+		// NOTE: assumes ConfigMap has key "config.yaml"
+		setContainerEnv(migManagerMainContainer, "CONFIG_FILE", "/mig-parted-config/config.yaml")
 	}
 
 	// set ConfigMap name for "gpu-clients" Volume
@@ -1977,15 +1969,15 @@ func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec,
 
 	// update env required for CDI support
 	if config.CDI.IsEnabled() {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), CDIEnabledEnvName, "true")
+		setContainerEnv(migManagerMainContainer, CDIEnabledEnvName, "true")
 		if config.Toolkit.IsEnabled() {
-			setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), NvidiaCDIHookPathEnvName, filepath.Join(config.Toolkit.InstallDir, "toolkit/nvidia-cdi-hook"))
+			setContainerEnv(migManagerMainContainer, NvidiaCDIHookPathEnvName, filepath.Join(config.Toolkit.InstallDir, "toolkit/nvidia-cdi-hook"))
 		}
 	}
 
 	if len(config.MIGManager.Env) > 0 {
 		for _, env := range config.MIGManager.Env {
-			setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, env.Value)
+			setContainerEnv(migManagerMainContainer, env.Name, env.Value)
 		}
 	}
 
@@ -2042,6 +2034,40 @@ func TransformVFIOManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec
 	// set hostNetwork for vfio-manager if specified
 	applyHostNetworkConfig(&obj.Spec.Template.Spec, config.VFIOManager.HostNetwork)
 
+	return nil
+}
+
+// TransformGPUConfigManager transforms the GPU configuration manager daemonset with required config as per ClusterPolicy
+func TransformGPUConfigManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
+	// update the driver-validation init container
+	if err := transformValidationInitContainer(obj, config); err != nil {
+		return err
+	}
+
+	ctr := findContainerByName(obj.Spec.Template.Spec.Containers, "nvidia-gpu-config-manager")
+	if ctr == nil {
+		return fmt.Errorf("failed to find container %q", "nvidia-gpu-config-manager")
+	}
+
+	// The manager ships in the validator image, which is the operator's own image.
+	image, err := gpuv1.ImagePath(&config.Validator)
+	if err != nil {
+		return err
+	}
+	ctr.Image = image
+	if config.Validator.ImagePullPolicy != "" {
+		ctr.ImagePullPolicy = gpuv1.ImagePullPolicy(config.Validator.ImagePullPolicy)
+	}
+
+	if config.GPUConfigManager.Resources != nil {
+		ctr.Resources.Requests = config.GPUConfigManager.Resources.Requests
+		ctr.Resources.Limits = config.GPUConfigManager.Resources.Limits
+	}
+
+	setContainerEnv(ctr, GPUConfigClusterDocumentEnvName, config.GPUConfigManager.ClusterDocumentName())
+	setGPUConfigManagerEnv(ctr, config.GPUConfigManager.Env)
+
+	applyHostNetworkConfig(&obj.Spec.Template.Spec, config.GPUConfigManager.HostNetwork)
 	return nil
 }
 
@@ -2222,10 +2248,48 @@ func TransformValidator(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, 
 		n.logger.Info("WARN: errors transforming the validator containers", "error", validatorErr)
 	}
 
+	if err := transformGPUConfigGate(config, &obj.Spec.Template.Spec); err != nil {
+		return err
+	}
+
 	// set hostNetwork for validator if specified
 	applyHostNetworkConfig(&obj.Spec.Template.Spec, config.Validator.HostNetwork)
 
 	return nil
+}
+
+// transformGPUConfigGate configures the validator's gpu-config init container. The manager looks it up by this name,
+// hence no -validation suffix; it runs as root to write the root-owned validations directory.
+func transformGPUConfigGate(config *gpuv1.ClusterPolicySpec, podSpec *corev1.PodSpec) error {
+	ctr := findContainerByName(podSpec.InitContainers, "gpu-config")
+	if ctr == nil {
+		return nil
+	}
+	image, err := gpuv1.ImagePath(&config.Validator)
+	if err != nil {
+		return err
+	}
+	ctr.Image = image
+	if config.Validator.ImagePullPolicy != "" {
+		ctr.ImagePullPolicy = gpuv1.ImagePullPolicy(config.Validator.ImagePullPolicy)
+	}
+	applyResourceRequirements(ctr, config.Validator.Resources)
+	transformValidatorSecurityContext(ctr)
+	// spec.gpuConfigManager.env applies even when the manager is disabled.
+	setGPUConfigManagerEnv(ctr, config.GPUConfigManager.Env)
+	return nil
+}
+
+// setGPUConfigManagerEnv sets spec.gpuConfigManager.env on ctr. It drops ValueFrom: an env var with both is invalid.
+func setGPUConfigManagerEnv(ctr *corev1.Container, envs []gpuv1.EnvVar) {
+	for _, env := range envs {
+		setContainerEnv(ctr, env.Name, env.Value)
+		for i := range ctr.Env {
+			if ctr.Env[i].Name == env.Name {
+				ctr.Env[i].ValueFrom = nil
+			}
+		}
+	}
 }
 
 // TransformSandboxValidator transforms nvidia-sandbox-validator daemonset with required config as per ClusterPolicy
