@@ -149,6 +149,14 @@ func TestRenderConfig(t *testing.T) {
 				config["server"] = map[string]any{"listen_health": ":9401", "web_config_file": "/etc/dcgm-exporter/operator/web-config/web.yaml"}
 			},
 		},
+		"exporter YAML can't move the mounted HPC job mapping directory": {
+			spec:           gpuv1.DCGMExporterSpec{HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}},
+			exporterConfig: `{sources: {hpc_jobs: {mapping_dir: /other}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"hpc_jobs": map[string]any{"mapping_dir": "/var/lib/dcgm-exporter/job-mapping"}}
+				enrichment(config)["hpc_jobs"] = "auto"
+			},
+		},
 		"exporter YAML that replaces the Operator's maps": {
 			exporterConfig: `{server: ":9999", outputs: {prometheus: "off"}}`,
 			update: func(config map[string]any) {

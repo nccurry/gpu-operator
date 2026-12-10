@@ -1070,8 +1070,9 @@ type DCGMExporterSpec struct {
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
 
 	// Optional: DCGM Exporter YAML config that the Operator merges over the config it
-	// generates. The Operator keeps its own version, server.listen_health and
-	// outputs.prometheus type and listen. Requires DCGM Exporter 4.10 or later; with an
+	// generates. The Operator keeps its own version, server.listen_health,
+	// outputs.prometheus type and listen, and, when hpcJobMapping is enabled,
+	// sources.hpc_jobs.mapping_dir. Requires DCGM Exporter 4.10 or later; with an
 	// older image the reconcile fails. Exporter env vars and args override it.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Type=object
