@@ -17,6 +17,7 @@
 package dcgmexporter
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -288,15 +289,40 @@ func exporterConfig(t *testing.T, yamlText string) *apiextensionsv1.JSON {
 }
 
 func TestDropManagedEnv(t *testing.T) {
+	interval := gpuv1.EnvVar{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}
+	webConfigFile := gpuv1.EnvVar{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"}
 	env := []gpuv1.EnvVar{
 		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
-		{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+		interval,
 		{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom.yaml"},
+		webConfigFile,
 	}
-	kept, dropped := DropManagedEnv(env)
-	require.Equal(t, []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}}, kept)
-	require.Equal(t, []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE"}, dropped)
-	require.Len(t, env, 3, "the input must not change")
+
+	tests := map[string]struct {
+		webConfig   *gpuv1.DCGMExporterWebConfig
+		wantKept    []gpuv1.EnvVar
+		wantDropped []string
+	}{
+		"without webConfig": {
+			wantKept:    []gpuv1.EnvVar{interval, webConfigFile},
+			wantDropped: []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE"},
+		},
+		"with webConfig": {
+			webConfig:   &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"},
+			wantKept:    []gpuv1.EnvVar{interval},
+			wantDropped: []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE", "DCGM_EXPORTER_WEB_CONFIG_FILE"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.DCGMExporterSpec{Env: slices.Clone(env), WebConfig: test.webConfig}
+			kept, dropped := DropManagedEnv(spec)
+			require.Equal(t, test.wantKept, kept)
+			require.Equal(t, test.wantDropped, dropped)
+			require.Equal(t, env, spec.Env, "the input must not change")
+		})
+	}
 }
 
 func TestCheckArgs(t *testing.T) {

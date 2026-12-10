@@ -152,7 +152,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	legacy := dcgmexporter.IsLegacyImage(imagePath)
 	if !legacy {
-		if env, dropped := dcgmexporter.DropManagedEnv(spec.Env); len(dropped) > 0 {
+		if env, dropped := dcgmexporter.DropManagedEnv(spec); len(dropped) > 0 {
 			// Work on a copy so the cached CR is not changed.
 			spec = spec.DeepCopy()
 			spec.Env = env

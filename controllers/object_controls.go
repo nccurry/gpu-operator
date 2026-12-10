@@ -1861,7 +1861,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	userEnv := config.DCGMExporter.Env
 	if !legacy {
 		var dropped []string
-		userEnv, dropped = dcgmexporter.DropManagedEnv(userEnv)
+		userEnv, dropped = dcgmexporter.DropManagedEnv(&config.DCGMExporter)
 		if len(dropped) > 0 {
 			n.logger.Info("Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
 		}

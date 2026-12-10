@@ -509,8 +509,9 @@ spec:
                     description: |-
                       Optional: DCGM Exporter YAML config that the Operator merges over the config it
                       generates. The Operator keeps its own version, server.listen_health,
-                      outputs.prometheus type and listen, and, when hpcJobMapping is enabled,
-                      sources.hpc_jobs.mapping_dir. Requires DCGM Exporter 4.10 or later; with an
+                      outputs.prometheus type and listen, when hpcJobMapping is enabled,
+                      sources.hpc_jobs.mapping_dir, and, when webConfig is set,
+                      server.web_config_file. Requires DCGM Exporter 4.10 or later; with an
                       older image the reconcile fails. Exporter env vars and args override it.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true

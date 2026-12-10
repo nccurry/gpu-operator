@@ -187,16 +187,23 @@ func ConfigHash(config []byte) string {
 // listener away from the port that the Service targets, or replace the generated config.
 var (
 	managedEnvNames = []string{"DCGM_EXPORTER_LISTEN", ConfigFileEnvName}
+	// webConfigFileEnvName would replace server.web_config_file, which points at the
+	// mounted webConfig Secret.
+	webConfigFileEnvName = "DCGM_EXPORTER_WEB_CONFIG_FILE"
 	// managedArgNames are the exporter flags behind managedEnvNames, with their short forms.
 	managedArgNames = []string{"address", "a", "config-file"}
 )
 
-// DropManagedEnv returns env without the variables that would override the generated
+// DropManagedEnv returns spec.Env without the variables that would override the generated
 // config, and the names it dropped. Dropping them instead of failing lets values written
-// for older exporters keep working. env is not changed.
-func DropManagedEnv(env []gpuv1.EnvVar) (kept []gpuv1.EnvVar, dropped []string) {
-	for _, e := range env {
-		if slices.Contains(managedEnvNames, e.Name) {
+// for older exporters keep working. spec is not changed.
+func DropManagedEnv(spec *gpuv1.DCGMExporterSpec) (kept []gpuv1.EnvVar, dropped []string) {
+	managed := managedEnvNames
+	if spec.WebConfig != nil {
+		managed = append(slices.Clip(managed), webConfigFileEnvName)
+	}
+	for _, e := range spec.Env {
+		if slices.Contains(managed, e.Name) {
 			dropped = append(dropped, e.Name)
 			continue
 		}
