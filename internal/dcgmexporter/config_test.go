@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
 
@@ -203,7 +202,7 @@ func TestRenderConfig(t *testing.T) {
 func TestExporterConfigChecks(t *testing.T) {
 	tests := map[string]struct {
 		exporterConfig  string
-		webConfig       *corev1.SecretKeySelector
+		webConfig       *gpuv1.DCGMExporterWebConfig
 		wantErr         string
 		wantLegacyErr   bool
 		wantPodMetadata bool
@@ -265,8 +264,8 @@ func TestExporterConfigChecks(t *testing.T) {
 	}
 }
 
-var webConfig = &corev1.SecretKeySelector{
-	LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-tls"}, Key: "web.yaml",
+var webConfig = &gpuv1.DCGMExporterWebConfig{
+	Name: "exporter-tls", Key: "web.yaml",
 }
 
 func metric(config map[string]any) map[string]any {

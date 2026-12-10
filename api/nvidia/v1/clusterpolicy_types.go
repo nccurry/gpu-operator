@@ -1086,8 +1086,7 @@ type DCGMExporterSpec struct {
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Web config Secret for NVIDIA DCGM Exporter"
-	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:io.kubernetes:Secret"
-	WebConfig *corev1.SecretKeySelector `json:"webConfig,omitempty"`
+	WebConfig *DCGMExporterWebConfig `json:"webConfig,omitempty"`
 
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1171,6 +1170,19 @@ type DCGMExporterMetricsConfig struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
 	Name string `json:"name,omitempty"`
+}
+
+// DCGMExporterWebConfig names the Secret key that holds the DCGM Exporter web config
+type DCGMExporterWebConfig struct {
+	// Name of the Secret in the Operator namespace
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Key in the Secret that holds the web config
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
 }
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter

@@ -424,8 +424,8 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				Env:             []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
 			})
 			if test.webConfig {
-				cr.Spec.DCGMExporter.WebConfig = &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-tls"}, Key: "web.yaml",
+				cr.Spec.DCGMExporter.WebConfig = &nvidiav1.DCGMExporterWebConfig{
+					Name: "exporter-tls", Key: "web.yaml",
 				}
 			}
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}

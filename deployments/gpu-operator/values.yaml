@@ -360,7 +360,8 @@ dcgmExporter:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
   # Secret in the Operator namespace whose key holds the exporter web config, to serve
-  # metrics over HTTPS. Requires exporter 4.10 or later; also set serviceMonitor.scheme: https.
+  # metrics over HTTPS. Requires exporter 4.10 or later. Also set serviceMonitor.scheme: https
+  # and, for a certificate from a private CA, serviceMonitor.tlsConfig.
   webConfig:
     name: ""
     key: ""

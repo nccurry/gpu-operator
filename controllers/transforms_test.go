@@ -1482,7 +1482,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 		version     string
 		hostNetwork bool
 		env         []gpuv1.EnvVar
-		webConfig   *corev1.SecretKeySelector
+		webConfig   *gpuv1.DCGMExporterWebConfig
 		wantLegacy  bool
 		wantEnv     map[string]string
 	}{
@@ -1512,8 +1512,8 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 		},
 		"4.10 mounts the web config Secret": {
 			version: "4.10.0",
-			webConfig: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-tls"}, Key: "web.yaml",
+			webConfig: &gpuv1.DCGMExporterWebConfig{
+				Name: "exporter-tls", Key: "web.yaml",
 			},
 			wantEnv: map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
 		},
