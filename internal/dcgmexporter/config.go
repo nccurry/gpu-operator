@@ -104,12 +104,13 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 		enrichment["dra"] = "auto"
 	}
 
+	hpcJobMappingDir := ""
 	if spec.IsHPCJobMappingEnabled() {
-		dir := spec.GetHPCJobMappingDirectory()
-		if dir == "" {
-			dir = gpuv1.DefaultDCGMJobMappingDir
+		hpcJobMappingDir = spec.GetHPCJobMappingDirectory()
+		if hpcJobMappingDir == "" {
+			hpcJobMappingDir = gpuv1.DefaultDCGMJobMappingDir
 		}
-		sources["hpc_jobs"] = map[string]any{"mapping_dir": dir}
+		sources["hpc_jobs"] = map[string]any{"mapping_dir": hpcJobMappingDir}
 		enrichment["hpc_jobs"] = "auto"
 	}
 
@@ -147,13 +148,18 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 	}
 
 	mergeConfig(config, exporterConfig)
-	// The Pod ports, probes and metrics Service depend on these values, so the user's
-	// YAML can't change them.
-	mergeConfig(config, map[string]any{
+	// The Pod ports, probes and metrics Service depend on these values, and the Pod
+	// mounts the HPC job mapping directory from the typed setting, so the user's YAML
+	// can't change them.
+	forced := map[string]any{
 		"version": 2,
 		"server":  map[string]any{"listen_health": healthListen},
 		"outputs": map[string]any{"prometheus": map[string]any{"type": "prometheus", "listen": metricsListen}},
-	})
+	}
+	if hpcJobMappingDir != "" {
+		forced["sources"] = map[string]any{"hpc_jobs": map[string]any{"mapping_dir": hpcJobMappingDir}}
+	}
+	mergeConfig(config, forced)
 
 	data, err := yaml.Marshal(config)
 	if err != nil {

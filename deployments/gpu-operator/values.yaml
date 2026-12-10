@@ -406,8 +406,12 @@ dcgmExporter:
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
     # Every other key under "config" is DCGM Exporter YAML (exporter 4.10 or later).
     # The Operator merges it over the config it generates, but keeps its own version,
-    # health listener, and Prometheus output type and listen address. With an older
-    # exporter image the Operator reports an error and leaves the exporter unchanged.
+    # health listener, Prometheus output type and listen address, and, when hpcJobMapping
+    # is enabled, its mapping directory. With an older exporter image the Operator reports
+    # an error and leaves the exporter unchanged.
+    # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by default;
+    # a Pod that rejects the YAML keeps failing, Pods not yet replaced keep their loaded config
+    # until they restart, and fixing or removing the YAML rolls the Pods again.
     # Exporter env vars and args override this YAML.
     # A DCGM host engine on the node's localhost also needs `hostNetwork: true`.
     # Turning on pod UID or pod labels in this YAML grants the exporter Pod read access.
