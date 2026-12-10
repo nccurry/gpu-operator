@@ -22,14 +22,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
-	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
 const (
@@ -52,9 +50,7 @@ const (
 	// HealthPort is the port of the exporter's health listener.
 	HealthPort = 9401
 
-	defaultMetricsFile = "/etc/dcgm-exporter/default-counters.csv"
-	customMetricsFile  = "dcgm-metrics.csv"
-	metricsPort        = 9400
+	metricsPort = 9400
 )
 
 // RenderOptions are the exporter settings that come from outside the DCGMExporterSpec.
@@ -69,10 +65,7 @@ type RenderOptions struct {
 
 // RenderConfig builds the version 2 exporter config from the typed CR settings.
 func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, error) {
-	metricsFile := defaultMetricsFile
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		metricsFile = filepath.Join(consts.DCGMExporterMetricsConfigDir, customMetricsFile)
-	}
+	settings := Resolve(spec, options)
 
 	// The exporter treats an omitted enrichment switch as auto, so set all of them.
 	enrichment := map[string]any{
@@ -83,34 +76,29 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 	}
 	sources := map[string]any{}
 
-	if options.HostEngine != "" {
-		sources["dcgm"] = map[string]any{"hostengine": options.HostEngine}
+	if settings.HostEngine != "" {
+		sources["dcgm"] = map[string]any{"hostengine": settings.HostEngine}
 	}
 
-	podUID, podLabels := spec.IsPodUIDEnabled(), spec.IsPodLabelsEnabled()
-	if podUID || podLabels {
-		allow := spec.PodLabelAllowlistRegex
-		// Labels without an allowlist have always meant every label.
+	if settings.PodUID || settings.PodLabels {
+		allow := settings.PodLabelAllowlist
+		// The exporter requires an allowlist even with only the pod UID on.
 		if len(allow) == 0 {
 			allow = []string{".*"}
 		}
 		sources["kubernetes"] = map[string]any{
-			"pod_uid":    podUID,
-			"pod_labels": map[string]any{"enabled": podLabels, "allow": allow},
+			"pod_uid":    settings.PodUID,
+			"pod_labels": map[string]any{"enabled": settings.PodLabels, "allow": allow},
 		}
 	}
 
-	if options.DRA {
+	if settings.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
 	}
 
-	if spec.IsHPCJobMappingEnabled() {
-		dir := spec.GetHPCJobMappingDirectory()
-		if dir == "" {
-			dir = gpuv1.DefaultDCGMJobMappingDir
-		}
-		sources["hpc_jobs"] = map[string]any{"mapping_dir": dir}
+	if settings.HPCJobMappingDir != "" {
+		sources["hpc_jobs"] = map[string]any{"mapping_dir": settings.HPCJobMappingDir}
 		enrichment["hpc_jobs"] = "auto"
 	}
 
@@ -124,7 +112,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 		"version": 2,
 		"metrics": []any{map[string]any{
 			"name":       "default",
-			"file":       metricsFile,
+			"file":       settings.Collectors,
 			"every":      "30s",
 			"enrichment": enrichment,
 		}},
