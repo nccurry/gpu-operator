@@ -113,7 +113,7 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 
 	var configMapUID types.UID
 	if usesConfigFile {
-		if err := dcgmexporter.CheckArgs(cr.Spec.DCGMExporter.Args); err != nil {
+		if err := dcgmexporter.CheckArgs(cr.Spec.DCGMExporter); err != nil {
 			return SyncStateNotReady, err
 		}
 		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)

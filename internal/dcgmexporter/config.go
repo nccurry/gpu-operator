@@ -187,9 +187,10 @@ func ConfigHash(config []byte) string {
 // listener away from the port that the Service targets, or replace the generated config.
 var (
 	managedEnvNames = []string{"DCGM_EXPORTER_LISTEN", ConfigFileEnvName}
-	// webConfigFileEnvName would replace server.web_config_file, which points at the
-	// mounted webConfig Secret.
+	// webConfigFileEnvName and webConfigFileArgName would replace server.web_config_file,
+	// which points at the mounted webConfig Secret.
 	webConfigFileEnvName = "DCGM_EXPORTER_WEB_CONFIG_FILE"
+	webConfigFileArgName = "web-config-file"
 	// managedArgNames are the exporter flags behind managedEnvNames, with their short forms.
 	managedArgNames = []string{"address", "a", "config-file"}
 )
@@ -212,18 +213,23 @@ func DropManagedEnv(spec *gpuv1.DCGMExporterSpec) (kept []gpuv1.EnvVar, dropped 
 	return kept, dropped
 }
 
-// CheckArgs returns an error if args set the metrics listen address or the config file,
-// which the generated config manages. The exporter parses flags with one or two leading
-// dashes, and with the value either in the same arg after = or in the next arg.
-func CheckArgs(args []string) error {
-	for _, arg := range args {
+// CheckArgs returns an error if spec.Args set the metrics listen address, the config file
+// or, with webConfig, the web config file, which the generated config manages. The exporter
+// parses flags with one or two leading dashes, and with the value either in the same arg
+// after = or in the next arg.
+func CheckArgs(spec *gpuv1.DCGMExporterSpec) error {
+	managed := managedArgNames
+	if spec.WebConfig != nil {
+		managed = append(slices.Clip(managed), webConfigFileArgName)
+	}
+	for _, arg := range spec.Args {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
 		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		if slices.Contains(managedArgNames, name) {
-			return fmt.Errorf("remove the dcgm-exporter arg %q: the Operator sets the metrics listen address "+
-				"and the config file in the generated config for DCGM Exporter 4.10 and later", arg)
+		if slices.Contains(managed, name) {
+			return fmt.Errorf("remove the dcgm-exporter arg %q: the Operator sets this in the generated config "+
+				"for DCGM Exporter 4.10 and later", arg)
 		}
 	}
 	return nil

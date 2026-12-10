@@ -327,8 +327,9 @@ func TestDropManagedEnv(t *testing.T) {
 
 func TestCheckArgs(t *testing.T) {
 	tests := map[string]struct {
-		args    []string
-		wantErr string
+		args      []string
+		webConfig bool
+		wantErr   string
 	}{
 		"no args":            {},
 		"other flags":        {args: []string{"-f", "/etc/custom.csv", "--collect-interval=10000"}},
@@ -347,11 +348,18 @@ func TestCheckArgs(t *testing.T) {
 		"config file equals": {
 			args: []string{"-config-file=/custom.yaml"}, wantErr: `"-config-file=/custom.yaml"`,
 		},
+		"web config file with webConfig": {
+			args: []string{"--web-config-file", "/web.yaml"}, webConfig: true, wantErr: `"--web-config-file"`,
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := CheckArgs(test.args)
+			spec := &gpuv1.DCGMExporterSpec{Args: test.args}
+			if test.webConfig {
+				spec.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}
+			}
+			err := CheckArgs(spec)
 			if test.wantErr == "" {
 				require.NoError(t, err)
 				return

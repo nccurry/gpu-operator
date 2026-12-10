@@ -498,7 +498,7 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 		n.logger.V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", image)
 	}
 
-	if err := dcgmexporter.CheckArgs(config.DCGMExporter.Args); err != nil {
+	if err := dcgmexporter.CheckArgs(&config.DCGMExporter); err != nil {
 		return gpuv1.NotReady, err
 	}
 	uid, err := dcgmexporter.CheckConfigMapOwner(n.ctx, n.client, obj.Namespace, n.singleton)
