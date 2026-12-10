@@ -33,10 +33,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 
@@ -236,6 +238,86 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", vol.HostPath.Path)
 }
 
+func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
+	listen := corev1.EnvVar{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"}
+	kubernetes := corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}
+	collectors := corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"}
+	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+	dra := corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"}
+
+	tests := map[string]struct {
+		version string
+		env     []nvidiav1.EnvVar
+		want    []corev1.EnvVar
+	}{
+		"template variable": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+			want: []corev1.EnvVar{kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+		},
+		"variable set from a field reference": {
+			env: []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, dra,
+				{Name: "NODE_NAME", Value: "node-a"}},
+		},
+		"new variable": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+		},
+		// The kubelet expands $(COUNTER_FILE) only if COUNTER_FILE comes earlier in the list.
+		"override refers to an earlier user variable": {
+			env: []nvidiav1.EnvVar{
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"},
+			},
+			want: []corev1.EnvVar{listen, kubernetes, nodeName, dra,
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"}},
+		},
+		"variable listed twice": {
+			env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"},
+			},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"}},
+		},
+		// Exporters from 4.10 get the listener from the generated config, and the config
+		// file setting stays last so nothing after it can replace it.
+		"exporter that reads the generated config": {
+			version: "4.10.0",
+			env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "NODE_NAME", Value: "node-a"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+			},
+			want: []corev1.EnvVar{
+				{Name: "NODE_NAME", Value: "node-a"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath},
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			if tc.version != "" {
+				t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:"+tc.version)
+			}
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Env: tc.env})
+
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env)
+		})
+	}
+}
+
 func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 	s := newTestDCGMExporterState(t, false) // ServiceMonitor CRD not served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -317,12 +399,12 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 		},
 		"merge custom annotations": {
 			annotations: map[string]string{
-				"prometheus.io/port": "9400",
+				"prometheus.io/port": "9500",
 				"prometheus.io/path": "/metrics",
 			},
 			expected: map[string]string{
 				"prometheus.io/scrape": "true",
-				"prometheus.io/port":   "9400",
+				"prometheus.io/port":   "9500",
 				"prometheus.io/path":   "/metrics",
 			},
 		},
@@ -338,14 +420,19 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
-			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Annotations: tc.annotations})
+			podAnnotations := map[string]string{"prometheus.io/port": "9600"}
+			spec := &nvidiav1.DCGMExporterSpec{Annotations: podAnnotations}
+			if tc.annotations != nil {
+				spec.ServiceSpec = &nvidiav1.DCGMExporterServiceConfig{Annotations: tc.annotations}
+			}
+			cr := exporterCR(spec)
 			for range 2 {
 				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 				require.NoError(t, err)
 				svc := findByKind(objs, "Service")
 				require.NotNil(t, svc)
 				assert.Equal(t, tc.expected, svc.GetAnnotations())
-				assert.Equal(t, tc.annotations, findDaemonSet(t, objs).Spec.Template.Annotations)
+				assert.Equal(t, podAnnotations, findDaemonSet(t, objs).Spec.Template.Annotations)
 			}
 		})
 	}
@@ -375,9 +462,8 @@ func TestDCGMExporterServiceType(t *testing.T) {
 // vars and /health probes, and that later exporters read the generated config file and
 // use the health listener.
 func TestDCGMExporterConfigModes(t *testing.T) {
-	// DCGM_EXPORTER_LISTEN is left out because the test sets it as a user env var.
 	operatorEnv := []string{
-		"DCGM_EXPORTER_KUBERNETES", "DCGM_EXPORTER_COLLECTORS",
+		"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_KUBERNETES", "DCGM_EXPORTER_COLLECTORS",
 		"DCGM_REMOTE_HOSTENGINE_INFO", "DCGM_HPC_JOB_MAPPING_DIR", "KUBERNETES_ENABLE_DRA",
 		"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID",
 		"DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
@@ -404,7 +490,11 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				HostNetwork:     &test.hostNetwork,
 				EnablePodLabels: new(true),
 				HPCJobMapping:   &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)},
-				Env:             []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+				Env: []nvidiav1.EnvVar{
+					{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+					{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+					{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"},
+				},
 			})
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
 
@@ -417,15 +507,15 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			for _, e := range container.Env {
 				env[e.Name] = e.Value
 			}
-			// The user's env var always reaches the exporter.
-			require.Equal(t, ":9500", env["DCGM_EXPORTER_LISTEN"])
+			require.Equal(t, "10000", env["DCGM_EXPORTER_INTERVAL"], "other user env vars must reach the exporter")
 			configMap := findByKind(objs, "ConfigMap")
 
 			if test.wantLegacy {
 				require.Nil(t, configMap)
 				require.Equal(t, "nvidia-dcgm-dra:5555", env["DCGM_REMOTE_HOSTENGINE_INFO"])
 				require.Equal(t, "true", env["KUBERNETES_ENABLE_DRA"])
-				require.NotContains(t, env, dcgmexporter.ConfigFileEnvName)
+				require.Equal(t, ":9500", env["DCGM_EXPORTER_LISTEN"])
+				require.Equal(t, "/custom.yaml", env[dcgmexporter.ConfigFileEnvName])
 				require.NotContains(t, ds.Spec.Template.Annotations, dcgmexporter.ConfigHashAnnotation)
 				require.Equal(t, []corev1.ContainerPort{{Name: "metrics", ContainerPort: 9400}}, container.Ports)
 				require.Equal(t, "/health", container.StartupProbe.HTTPGet.Path)
@@ -436,8 +526,12 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			for _, name := range operatorEnv {
 				require.NotContains(t, env, name, "env var %s overrides the config file", name)
 			}
+			// The user's config file would replace the generated one.
 			last := container.Env[len(container.Env)-1]
 			require.Equal(t, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath}, last)
+			for _, e := range container.Env[:len(container.Env)-1] {
+				require.NotEqual(t, dcgmexporter.ConfigFileEnvName, e.Name)
+			}
 
 			require.NotNil(t, configMap)
 			require.Equal(t, dcgmexporter.ConfigMapName, configMap.GetName())
@@ -481,14 +575,21 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		exporterConfig string
 		owned          bool
 		existing       bool
+		args           []string
 		wantErr        string
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
 		want string
 	}{
 		"4.10 creates it":               {version: "4.10.0", want: "generated"},
 		"4.10 refuses a user ConfigMap": {version: "4.10.0", existing: true, wantErr: "already exists and is not controlled", want: "unchanged"},
-		"4.9 deletes an owned one":      {version: "4.9.0", existing: true, owned: true, want: "absent"},
-		"4.9 keeps a user ConfigMap":    {version: "4.9.0", existing: true, want: "unchanged"},
+		"4.10 refuses a listen arg": {
+			version: "4.10.0", args: []string{"-a", ":9600"}, wantErr: `remove the dcgm-exporter arg "-a"`, want: "absent",
+		},
+		"4.10 updates an owned one only if its UID is unchanged": {
+			version: "4.10.0", existing: true, owned: true, want: "generated",
+		},
+		"4.9 deletes an owned one":   {version: "4.9.0", existing: true, owned: true, want: "absent"},
+		"4.9 keeps a user ConfigMap": {version: "4.9.0", existing: true, want: "unchanged"},
 		"4.9 with exporterConfig fails and keeps an owned one": {
 			version: "4.9.0", exporterConfig: `{"observability":{"logs":{"format":"json"}}}`, existing: true, owned: true,
 			wantErr: "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later", want: "unchanged",
@@ -500,6 +601,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 				Enabled: new(!test.disabled), Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: test.version,
+				Args: test.args,
 			})
 			cr.UID = "gpu-cluster-uid"
 			if test.exporterConfig != "" {
@@ -514,7 +616,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			}
 			builder := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(restMapperWithServiceMonitor(false))
 			if test.existing {
-				existing := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Data: stale}
+				existing := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, UID: "configmap-uid"}, Data: stale,
+				}
 				if test.owned {
 					existing.OwnerReferences = []metav1.OwnerReference{{
 						APIVersion: "nvidia.com/v1alpha1", Kind: "GPUCluster", Name: cr.Name, UID: cr.UID, Controller: new(true),
@@ -522,7 +626,16 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				}
 				builder = builder.WithObjects(existing)
 			}
-			k8sClient := builder.Build()
+			// The fake client ignores UIDs, so record the one that the API server would check.
+			var updatedUID types.UID
+			k8sClient := builder.WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if obj.GetName() == key.Name {
+						updatedUID = obj.GetUID()
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
 			s, err := NewStateDCGMExporter(k8sClient, namespace, scheme, dcgmExporterManifestDir)
 			require.NoError(t, err)
 
@@ -550,6 +663,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				require.NotEqual(t, stale, actual.Data)
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health")
 				require.True(t, metav1.IsControlledBy(actual, cr), "the GPUCluster must control the ConfigMap")
+				if test.existing {
+					require.Equal(t, types.UID("configmap-uid"), updatedUID)
+				}
 			}
 		})
 	}

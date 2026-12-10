@@ -23,7 +23,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2034,6 +2036,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		version        string
 		hostNetwork    bool
 		exporterConfig string
+		args           []string
 		existing       *corev1.ConfigMap
 		wantErr        string
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
@@ -2053,6 +2056,17 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			existing: &corev1.ConfigMap{Data: stale},
 			wantErr:  "ConfigMap gpu-operator/nvidia-dcgm-exporter-generated-config already exists",
 			want:     "unchanged",
+		},
+		"4.10 refuses a listen arg": {
+			version: "4.10.0",
+			args:    []string{"--address=:9600"},
+			wantErr: `remove the dcgm-exporter arg "--address=:9600"`,
+			want:    "absent",
+		},
+		"4.10 updates an owned one only if its UID is unchanged": {
+			version:  "4.10.0",
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned, UID: "configmap-uid"}, Data: stale},
+			want:     "generated",
 		},
 		"4.9 deletes an owned one": {
 			version:  "4.9.0",
@@ -2089,7 +2103,14 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				test.existing.Namespace = namespace
 				builder = builder.WithObjects(test.existing)
 			}
-			k8sClient := builder.Build()
+			// The fake client ignores UIDs, so record the one that the API server would check.
+			var updatedUID types.UID
+			k8sClient := builder.WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					updatedUID = obj.GetUID()
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
 
 			cp := owner.DeepCopy()
 			cp.Spec.DCGMExporter = gpuv1.DCGMExporterSpec{
@@ -2098,6 +2119,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				Image:       "dcgm-exporter",
 				Version:     test.version,
 				HostNetwork: &test.hostNetwork,
+				Args:        test.args,
 			}
 			if test.exporterConfig != "" {
 				cp.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
@@ -2136,6 +2158,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.True(t, metav1.IsControlledBy(actual, cp), "the ClusterPolicy must control the ConfigMap")
+			if test.existing != nil {
+				require.Equal(t, test.existing.UID, updatedUID)
+			}
 			if test.hostNetwork {
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health: 127.0.0.1:9401")
 			}
@@ -2146,6 +2171,24 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			require.Equal(t, dcgmexporter.ConfigHash([]byte(actual.Data[dcgmexporter.ConfigFileName])),
 				ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 		})
+	}
+}
+
+// TestDCGMExporterControlOrder checks that the ConfigMap step, which checks the exporter
+// settings, runs before the RBAC steps, so that a rejected edit does not first remove RBAC
+// that the running exporter Pods still use.
+func TestDCGMExporterControlOrder(t *testing.T) {
+	controller := &ClusterPolicyController{logger: ctrl.Log.WithName("test")}
+	_, controls := addResourcesControls(controller, filepath.Join("..", dcgmExporterAssetsPath))
+	position := func(control func(ClusterPolicyController) (gpuv1.State, error)) int {
+		return slices.IndexFunc(controls, func(c func(ClusterPolicyController) (gpuv1.State, error)) bool {
+			return reflect.ValueOf(c).Pointer() == reflect.ValueOf(control).Pointer()
+		})
+	}
+	configMaps := position(ConfigMaps)
+	require.NotEqual(t, -1, configMaps)
+	for _, rbac := range []func(ClusterPolicyController) (gpuv1.State, error){Role, RoleBinding, ClusterRole, ClusterRoleBinding} {
+		require.Less(t, configMaps, position(rbac))
 	}
 }
 
