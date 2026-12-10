@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -132,7 +133,15 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 
 	log.FromContext(ctx).V(consts.LogLevelInfo).Info("Deleting disabled ServiceMonitor",
 		"Namespace", monitor.GetNamespace(), "Name", monitor.GetName())
-	return client.IgnoreNotFound(s.client.Delete(ctx, monitor))
+	// Delete only the object checked above. If it was replaced in the meantime, the API
+	// server rejects the delete with a conflict; the replacement is not ours, so leave it
+	// and let the next reconcile check ownership again.
+	uid := monitor.GetUID()
+	err := s.client.Delete(ctx, monitor, client.Preconditions{UID: &uid})
+	if apierrors.IsConflict(err) {
+		return nil
+	}
+	return client.IgnoreNotFound(err)
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
