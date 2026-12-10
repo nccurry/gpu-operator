@@ -273,6 +273,59 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", vol.HostPath.Path)
 }
 
+func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
+	listen := corev1.EnvVar{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"}
+	kubernetes := corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}
+	collectors := corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"}
+	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+	dra := corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"}
+
+	tests := map[string]struct {
+		env  []nvidiav1.EnvVar
+		want []corev1.EnvVar
+	}{
+		"template variable": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+			want: []corev1.EnvVar{kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+		},
+		"variable set from a field reference": {
+			env: []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, dra,
+				{Name: "NODE_NAME", Value: "node-a"}},
+		},
+		"new variable": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+		},
+		// The kubelet expands $(COUNTER_FILE) only if COUNTER_FILE comes earlier in the list.
+		"override refers to an earlier user variable": {
+			env: []nvidiav1.EnvVar{
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"},
+			},
+			want: []corev1.EnvVar{listen, kubernetes, nodeName, dra,
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"}},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Env: tc.env})
+
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env)
+		})
+	}
+}
+
 func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 	s := newTestDCGMExporterState(t, false) // ServiceMonitor CRD not served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{

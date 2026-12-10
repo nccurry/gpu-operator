@@ -20,7 +20,6 @@ import (
 	"context"
 	"maps"
 	"path/filepath"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -29,6 +28,7 @@ import (
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -40,10 +40,7 @@ const (
 	// hostengine Service (manifests/state-dcgm/0600_service.yaml).
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
-	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
-	dcgmExporterCustomCollectorsKey   = "dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
-	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 )
 
 func NewStateDCGMExporter(
@@ -75,36 +72,15 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
-	remoteHostEngine := ""
+	opts := dcgmexporter.Options{DRA: true}
 	if dcgmEnabled(cr) {
-		remoteHostEngine = dcgmRemoteHostEngine
+		opts.HostEngine = dcgmRemoteHostEngine
 	}
+	settings := dcgmexporter.Resolve(spec, opts)
 
-	// Use the image's default CSV unless the user selects a custom ConfigMap.
-	collectors := dcgmExporterDefaultCollectors
 	metricsConfigName := ""
-	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
+	if spec.MetricsConfig != nil {
 		metricsConfigName = spec.MetricsConfig.Name
-		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
-
-		// Keep existing values working after the custom CSV moved to its own directory.
-		// Work on a copy so the cached CR is not changed.
-		spec = spec.DeepCopy()
-		for i, env := range spec.Env {
-			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
-				spec.Env[i].Value = collectors
-				log.FromContext(ctx).V(consts.LogLevelDebug).Info(
-					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", collectors)
-			}
-		}
-	}
-
-	hpcJobMappingDir := ""
-	if spec.IsHPCJobMappingEnabled() {
-		hpcJobMappingDir = spec.GetHPCJobMappingDirectory()
-		if hpcJobMappingDir == "" {
-			hpcJobMappingDir = dcgmExporterDefaultJobMappingDir
-		}
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
@@ -142,12 +118,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		RemoteHostEngine:             remoteHostEngine,
-		Collectors:                   collectors,
-		HPCJobMappingDir:             hpcJobMappingDir,
-		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlist(), ","),
-		EnablePodLabels:              spec.IsPodLabelsEnabled(),
-		EnablePodUID:                 spec.IsPodUIDEnabled(),
+		Env:                          settings.MergeUserEnv(settings.Env(), spec.Env, log.FromContext(ctx)),
+		HPCJobMappingDir:             settings.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
