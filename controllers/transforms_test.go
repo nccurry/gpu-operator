@@ -1567,9 +1567,10 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				return
 			}
 
-			for _, name := range dcgmExporterOperatorEnvNames {
-				if _, ok := test.wantEnv[name]; !ok {
-					require.Empty(t, getContainerEnv(&container, name), "env var %s overrides the config file", name)
+			legacyEnv := dcgmexporter.Resolve(&spec.DCGMExporter, dcgmExporterRenderOptions(spec)).Env()
+			for _, e := range legacyEnv {
+				if _, ok := test.wantEnv[e.Name]; !ok && e.Name != "NODE_NAME" {
+					require.Empty(t, getContainerEnv(&container, e.Name), "env var %s overrides the config file", e.Name)
 				}
 			}
 
@@ -1672,6 +1673,18 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 	}
 }
 
+// dcgmExporterEnv returns the exporter env the operator always sets, followed by extra.
+func dcgmExporterEnv(extra ...corev1.EnvVar) []corev1.EnvVar {
+	return append([]corev1.EnvVar{
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+		{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"},
+		{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+		}},
+	}, extra...)
+}
+
 func TestTransformDCGMExporter(t *testing.T) {
 	testCases := []struct {
 		description      string
@@ -1707,10 +1720,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").
 				WithRuntimeClassName("nvidia").
 				WithHostPathVolume("pod-resources", "/var/lib/kubelet/pod-resources", nil),
@@ -1742,10 +1755,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostPID(true),
 		},
 		{
@@ -1775,10 +1788,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostPID(false),
 		},
 		{
@@ -1806,10 +1819,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(true).WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
 		},
 		{
@@ -1836,10 +1849,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(false),
 		},
 		{
@@ -1866,10 +1879,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(false),
 		},
 		{
@@ -1902,10 +1915,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(true).WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
 		},
 		{
@@ -1938,11 +1951,11 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/run/nvidia/dcgm-job-mapping"},
-					{Name: "foo", Value: "bar"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/run/nvidia/dcgm-job-mapping"},
+					corev1.EnvVar{Name: "foo", Value: "bar"},
+				),
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: "hpc-job-mapping", ReadOnly: true, MountPath: "/run/nvidia/dcgm-job-mapping"},
 				},
@@ -1977,9 +1990,9 @@ func TestTransformDCGMExporter(t *testing.T) {
 					Name:            "dcgm-exporter",
 					Image:           "nvcr.io/nvidia/k8s/dcgm-exporter:v1.0.0",
 					ImagePullPolicy: corev1.PullIfNotPresent,
-					Env: []corev1.EnvVar{
-						{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					},
+					Env: dcgmExporterEnv(
+						corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					),
 				}).
 				WithRuntimeClassName("nvidia"),
 		},
@@ -2009,9 +2022,9 @@ func TestTransformDCGMExporter(t *testing.T) {
 					Name:            "dcgm-exporter",
 					Image:           "nvcr.io/nvidia/k8s/dcgm-exporter:v1.0.0",
 					ImagePullPolicy: corev1.PullIfNotPresent,
-					Env: []corev1.EnvVar{
-						{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					},
+					Env: dcgmExporterEnv(
+						corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					),
 				}).
 				WithRuntimeClassName("nvidia"),
 		},
@@ -2040,9 +2053,9 @@ func TestTransformDCGMExporter(t *testing.T) {
 					Name:            "dcgm-exporter",
 					Image:           "nvcr.io/nvidia/k8s/dcgm-exporter:v1.0.0",
 					ImagePullPolicy: corev1.PullIfNotPresent,
-					Env: []corev1.EnvVar{
-						{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					},
+					Env: dcgmExporterEnv(
+						corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					),
 				}).
 				WithRuntimeClassName("nvidia"),
 		},
@@ -2066,9 +2079,9 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Name:            "dcgm-exporter",
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+				),
 			}).WithRuntimeClassName("nvidia").
 				WithHostPathVolume("pod-gpu-resources", "/custom-kubelet/pod-resources", nil),
 		},
@@ -2098,12 +2111,12 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
-					{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"},
-					{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: `^app$,^kueue\.x-k8s\.io/.*$`},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: `^app$,^kueue\.x-k8s\.io/.*$`},
+				),
 			}).WithContainer(corev1.Container{Name: "dummy"}).
 				WithPullSecret("pull-secret").
 				WithRuntimeClassName("nvidia").
@@ -2131,10 +2144,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Name:            "dcgm-exporter",
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "gpu-operator:exporter-metrics-config-map"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "gpu-operator:exporter-metrics-config-map"},
+				),
 			}).WithRuntimeClassName("nvidia").
 				WithAutomountServiceAccountToken(true),
 		},
@@ -2156,8 +2169,13 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+					{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
 					{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv"},
+					{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+					}},
+					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 				},
 				VolumeMounts: []corev1.VolumeMount{{
 					Name:      "metrics-config",
@@ -2196,10 +2214,10 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Name:            "dcgm-exporter",
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "none"},
-				},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "none"},
+				),
 			}).WithRuntimeClassName("nvidia"),
 		},
 		{
@@ -2224,10 +2242,39 @@ func TestTransformDCGMExporter(t *testing.T) {
 				Name:            "dcgm-exporter",
 				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
-				Env: []corev1.EnvVar{
-					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
-					{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: ".*"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+				),
+			}).WithRuntimeClassName("nvidia").
+				WithAutomountServiceAccountToken(true),
+		},
+		{
+			description: "transform dcgm exporter with pod labels enabled and no allowlist",
+			ds: NewDaemonset().
+				WithContainer(corev1.Container{Name: "dcgm-exporter"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:      "nvcr.io/nvidia/cloud-native",
+					Image:           "dcgm-exporter",
+					Version:         "v1.0.0",
+					ImagePullPolicy: "IfNotPresent",
+					EnablePodLabels: newBoolPtr(true),
 				},
+				DCGM: gpuv1.DCGMSpec{
+					Enabled: newBoolPtr(true),
+				},
+			},
+			expectedDs: NewDaemonset().WithContainer(corev1.Container{
+				Name:            "dcgm-exporter",
+				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: ".*"},
+				),
 			}).WithRuntimeClassName("nvidia").
 				WithAutomountServiceAccountToken(true),
 		},
@@ -2238,6 +2285,62 @@ func TestTransformDCGMExporter(t *testing.T) {
 			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
 			require.NoError(t, err)
 			require.EqualValues(t, tc.expectedDs.DaemonSet, tc.ds.DaemonSet)
+		})
+	}
+}
+
+func TestTransformDCGMExporterUserEnv(t *testing.T) {
+	remote := corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"}
+	base := dcgmExporterEnv()
+	listen, kubernetes, collectors, nodeName := base[0], base[1], base[2], base[3]
+
+	testCases := map[string]struct {
+		userEnv     []gpuv1.EnvVar
+		expectedEnv []corev1.EnvVar
+	}{
+		"user variables follow the operator's": {
+			userEnv:     []gpuv1.EnvVar{{Name: "foo", Value: "bar"}},
+			expectedEnv: dcgmExporterEnv(remote, corev1.EnvVar{Name: "foo", Value: "bar"}),
+		},
+		// The kubelet expands $(CONFIG_DIR) only if CONFIG_DIR comes earlier in the list.
+		"an override moves to the user's position so later references expand": {
+			userEnv: []gpuv1.EnvVar{
+				{Name: "CONFIG_DIR", Value: "/etc/custom"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(CONFIG_DIR)/counters.csv"},
+			},
+			expectedEnv: []corev1.EnvVar{listen, kubernetes, nodeName, remote,
+				{Name: "CONFIG_DIR", Value: "/etc/custom"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(CONFIG_DIR)/counters.csv"},
+			},
+		},
+		"a user NODE_NAME replaces the field reference": {
+			userEnv: []gpuv1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
+			expectedEnv: []corev1.EnvVar{listen, kubernetes, collectors, remote,
+				{Name: "NODE_NAME", Value: "node-a"},
+			},
+		},
+		"a user value replaces one the operator set": {
+			userEnv:     []gpuv1.EnvVar{{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "dcgm.example:5555"}},
+			expectedEnv: dcgmExporterEnv(corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "dcgm.example:5555"}),
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+			cpSpec := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository: "nvcr.io/nvidia/cloud-native",
+					Image:      "dcgm-exporter",
+					Version:    "v1.0.0",
+					Env:        tc.userEnv,
+				},
+				DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(true)},
+			}
+
+			err := TransformDCGMExporter(ds.DaemonSet, cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedEnv, ds.Spec.Template.Spec.Containers[0].Env)
 		})
 	}
 }
