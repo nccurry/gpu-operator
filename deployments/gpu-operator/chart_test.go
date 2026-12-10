@@ -253,3 +253,57 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 		}
 	}
 }
+
+// TestDCGMExporterWebConfig checks that dcgmExporter.webConfig reaches the CR only when a
+// Secret name is set, and that the chart asks for its key.
+func TestDCGMExporterWebConfig(t *testing.T) {
+	testCases := map[string]struct {
+		webConfig     string
+		wantWebConfig any
+	}{
+		"not set": {webConfig: "{name: \"\", key: \"\"}"},
+		"set": {
+			webConfig:     "{name: exporter-tls, key: web.yaml}",
+			wantWebConfig: map[string]any{"name": "exporter-tls", "key": "web.yaml"},
+		},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				values += "dcgmExporter: {webConfig: " + tc.webConfig + "}\n"
+
+				var exporter map[string]any
+				for _, doc := range helmTemplate(t, values) {
+					var object struct {
+						metav1.TypeMeta
+						Spec struct {
+							DCGMExporter map[string]any `json:"dcgmExporter"`
+						} `json:"spec"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
+					if object.Kind == kind {
+						exporter = object.Spec.DCGMExporter
+					}
+				}
+				require.NotNil(t, exporter)
+				require.Equal(t, tc.wantWebConfig, exporter["webConfig"])
+			})
+		}
+	}
+
+	t.Run("missing key", func(t *testing.T) {
+		if _, err := exec.LookPath("helm"); err != nil {
+			t.Skip("helm binary not found in PATH")
+		}
+		cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+		cmd.Stdin = strings.NewReader("dcgmExporter: {webConfig: {name: exporter-tls}}\n")
+		out, err := cmd.CombinedOutput()
+		require.Error(t, err)
+		require.Contains(t, string(out), "dcgmExporter.webConfig.key is required")
+	})
+}

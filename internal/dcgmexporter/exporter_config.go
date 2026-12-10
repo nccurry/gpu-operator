@@ -27,11 +27,19 @@ import (
 // The exporterConfig field holds the user's exporter YAML. The Operator merges it over
 // the config it generates and leaves everything else for the exporter to validate.
 
-const exporterConfigField = "spec.dcgmExporter.exporterConfig"
+const (
+	exporterConfigField = "spec.dcgmExporter.exporterConfig"
+	webConfigField      = "spec.dcgmExporter.webConfig"
+)
 
-// CheckLegacyImageConfig returns an error if spec sets exporterConfig. Call it for
-// exporters before 4.10, which take their settings from env vars and can't read the YAML.
+// CheckLegacyImageConfig returns an error if spec sets exporterConfig or webConfig. Call
+// it for exporters before 4.10, which take their settings from env vars and can't read
+// the YAML.
 func CheckLegacyImageConfig(spec *gpuv1.DCGMExporterSpec) error {
+	// Before 4.10 the probes use the metrics port over plain HTTP, so HTTPS would fail them.
+	if spec.WebConfig != nil {
+		return fmt.Errorf("%s needs DCGM Exporter 4.10 or later; remove it or use a newer exporter image", webConfigField)
+	}
 	exporterConfig, err := parseExporterConfig(spec)
 	if err != nil || len(exporterConfig) == 0 {
 		return err

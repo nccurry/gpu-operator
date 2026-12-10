@@ -176,7 +176,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
-	generatedConfig, generatedConfigHash := "", ""
+	generatedConfig, generatedConfigHash, webConfigSecretName := "", "", ""
 	if !dcgmexporter.IsLegacyImage(imagePath) {
 		data, err := dcgmexporter.RenderConfig(spec, dcgmexporter.RenderOptions{
 			HostEngine: remoteHostEngine, HostNetwork: spec.IsHostNetworkEnabled(), DRA: true,
@@ -185,6 +185,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 			return nil, err
 		}
 		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
+		if spec.WebConfig != nil {
+			webConfigSecretName = spec.WebConfig.Name
+		}
 	}
 
 	daemonsets := cr.Spec.Daemonsets
@@ -206,6 +209,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		GeneratedConfig:              generatedConfig,
 		GeneratedConfigHash:          generatedConfigHash,
+		WebConfigSecretName:          webConfigSecretName,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

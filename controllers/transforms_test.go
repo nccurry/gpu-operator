@@ -1482,6 +1482,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 		version     string
 		hostNetwork bool
 		env         []gpuv1.EnvVar
+		webConfig   *corev1.SecretKeySelector
 		wantLegacy  bool
 		wantEnv     map[string]string
 	}{
@@ -1509,6 +1510,13 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			hostNetwork: true,
 			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
 		},
+		"4.10 mounts the web config Secret": {
+			version: "4.10.0",
+			webConfig: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "exporter-tls"}, Key: "web.yaml",
+			},
+			wantEnv: map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
 		"4.10 passes user env vars through": {
 			version: "4.10.0",
 			env: []gpuv1.EnvVar{
@@ -1532,6 +1540,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 					Version:     test.version,
 					HostNetwork: &test.hostNetwork,
 					Env:         test.env,
+					WebConfig:   test.webConfig,
 				},
 				Validator: gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"},
 			}
@@ -1575,6 +1584,17 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 				Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
 			})
+			webConfigVolume := corev1.Volume{Name: "web-config", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: "exporter-tls"},
+			}}
+			webConfigMount := corev1.VolumeMount{Name: "web-config", ReadOnly: true, MountPath: dcgmexporter.WebConfigDirectory}
+			if test.webConfig != nil {
+				require.Contains(t, podSpec.Volumes, webConfigVolume)
+				require.Contains(t, container.VolumeMounts, webConfigMount)
+			} else {
+				require.NotContains(t, podSpec.Volumes, webConfigVolume)
+				require.NotContains(t, container.VolumeMounts, webConfigMount)
+			}
 
 			require.Equal(t, []corev1.ContainerPort{
 				{Name: "metrics", ContainerPort: 9400},

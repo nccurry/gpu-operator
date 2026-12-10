@@ -187,9 +187,22 @@ type ServiceMonitorConfig struct {
 	MetricRelabelings []*promv1.RelabelConfig `json:"metricRelabelings,omitempty"`
 }
 
-// The Alias for backward compatibility
-// This points the old name to the new struct definition
-type DCGMExporterServiceMonitorConfig = ServiceMonitorConfig
+// DCGMExporterServiceMonitorConfig defines the ServiceMonitor options for NVIDIA DCGM Exporter
+type DCGMExporterServiceMonitorConfig struct {
+	ServiceMonitorConfig `json:",inline"`
+
+	// Scheme to use when scraping metrics. Set it to https when webConfig turns on TLS.
+	// +kubebuilder:validation:Optional
+	Scheme *promv1.Scheme `json:"scheme,omitempty"`
+
+	// TLSConfig to use when scraping metrics over HTTPS
+	// +kubebuilder:validation:Optional
+	TLSConfig *promv1.SafeTLSConfig `json:"tlsConfig,omitempty"`
+
+	// BasicAuth to use when scraping metrics
+	// +kubebuilder:validation:Optional
+	BasicAuth *promv1.BasicAuth `json:"basicAuth,omitempty"`
+}
 
 // OperatorSpec describes configuration options for the operator
 type OperatorSpec struct {
@@ -1065,10 +1078,20 @@ type DCGMExporterSpec struct {
 	// +kubebuilder:pruning:PreserveUnknownFields
 	ExporterConfig *apiextensionsv1.JSON `json:"exporterConfig,omitempty"`
 
+	// Optional: Secret in the Operator namespace whose key holds the exporter web config
+	// (exporter-toolkit format), used to serve metrics over HTTPS. The Operator mounts the
+	// whole Secret, so the web config can name cert and key files from the same Secret.
+	// Requires DCGM Exporter 4.10 or later.
+	// +kubebuilder:validation:Optional
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Web config Secret for NVIDIA DCGM Exporter"
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:io.kubernetes:Secret"
+	WebConfig *corev1.SecretKeySelector `json:"webConfig,omitempty"`
+
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceMonitor configuration for NVIDIA DCGM Exporter"
-	ServiceMonitor *ServiceMonitorConfig `json:"serviceMonitor,omitempty"`
+	ServiceMonitor *DCGMExporterServiceMonitorConfig `json:"serviceMonitor,omitempty"`
 
 	// Optional: Service configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true

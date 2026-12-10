@@ -359,8 +359,14 @@ dcgmExporter:
   # podLabelAllowlistRegex:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
+  # Secret in the Operator namespace whose key holds the exporter web config, to serve
+  # metrics over HTTPS. Requires exporter 4.10 or later; also set serviceMonitor.scheme: https.
+  webConfig:
+    name: ""
+    key: ""
   service:
     internalTrafficPolicy: Cluster
+  # serviceMonitor also takes scheme, tlsConfig and basicAuth for scraping over HTTPS.
   serviceMonitor:
     enabled: true
     interval: 15s
