@@ -345,12 +345,13 @@ dcgmExporter:
   version: 4.10.0
   imagePullPolicy: IfNotPresent
   # Env vars override the Operator's exporter settings, except the ones that the Service,
-  # probes and mounts depend on. The Operator drops DCGM_EXPORTER_LISTEN;
-  # DCGM_HPC_JOB_MAPPING_DIR while hpcJobMapping is enabled; and from 4.10,
-  # DCGM_EXPORTER_WEB_CONFIG_FILE while webConfig is set. From 4.10 it refuses
-  # DCGM_EXPORTER_CONFIG_FILE with an error. It also refuses the matching args: --address,
-  # --hpc-job-mapping-dir while hpcJobMapping is enabled, and from 4.10 --config-file and,
-  # while webConfig is set, --web-config-file.
+  # probes and mounts depend on:
+  #   DCGM_EXPORTER_LISTEN           always ignored
+  #   DCGM_HPC_JOB_MAPPING_DIR       ignored while hpcJobMapping is enabled
+  #   DCGM_EXPORTER_WEB_CONFIG_FILE  ignored with exporter 4.10 and later while webConfig is set
+  #   DCGM_EXPORTER_CONFIG_FILE      reconcile error with exporter 4.10 and later
+  # The matching args stop the reconcile with an error under the same conditions:
+  # --address or -a, --hpc-job-mapping-dir, --web-config-file, and --config-file.
   env: []
   resources: {}
   hostPID: false
@@ -406,9 +407,10 @@ dcgmExporter:
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
   # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
-  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`.
-  # Update `--collectors` or `-f` args that name the former `/etc/dcgm-exporter/dcgm-metrics.csv` path;
-  # a `DCGM_EXPORTER_COLLECTORS` env var with that path is rewritten automatically.
+  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`, which
+  # updates when the ConfigMap changes. The former `/etc/dcgm-exporter/dcgm-metrics.csv` path still
+  # works but never updates: change `--collectors` or `-f` args to the new path to reload metrics.
+  # A `DCGM_EXPORTER_COLLECTORS` env var with the former path is rewritten automatically.
   # Use "data" to build an integrated ConfigMap from a set of custom metrics as
   # part of the chart. An example of some custom metrics are shown below. Note that
   # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.

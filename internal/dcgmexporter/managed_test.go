@@ -68,7 +68,7 @@ func TestDropManagedEnv(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc, WebConfig: test.webConfig}
-			kept, dropped := DropManagedEnv(spec, test.legacy)
+			kept, dropped := dropManagedEnv(spec, test.legacy)
 			require.Equal(t, test.wantDropped, dropped)
 			for _, e := range env {
 				require.Equal(t, !slices.Contains(test.wantDropped, e.Name), slices.Contains(names(kept), e.Name), e.Name)
@@ -162,7 +162,7 @@ func names(env []gpuv1.EnvVar) []string {
 // Operator's value comes back.
 func TestManagedYAMLKeys(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{HPCJobMapping: hpcEnabled, WebConfig: &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}}
-	data, err := RenderConfig(spec, RenderOptions{})
+	data, err := RenderConfig(spec, Options{})
 	require.NoError(t, err)
 	var want map[string]any
 	require.NoError(t, yaml.Unmarshal(data, &want))
@@ -182,7 +182,7 @@ func TestManagedYAMLKeys(t *testing.T) {
 	require.NoError(t, err)
 	spec.ExporterConfig = exporterConfig(t, string(userYAML))
 
-	data, err = RenderConfig(spec, RenderOptions{})
+	data, err = RenderConfig(spec, Options{})
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, yaml.Unmarshal(data, &got))

@@ -1160,8 +1160,12 @@ spec:
                       Requires DCGM Exporter 4.10 or later.
                     properties:
                       key:
-                        description: Key in the Secret that holds the web config
+                        description: |-
+                          Key in the Secret that holds the web config. The pattern is the Secret key format, so
+                          a key that can't name a file in the mounted Secret is rejected when the CR is saved.
+                        maxLength: 253
                         minLength: 1
+                        pattern: ^[-._a-zA-Z0-9]+$
                         type: string
                       name:
                         description: Name of the Secret in the Operator namespace

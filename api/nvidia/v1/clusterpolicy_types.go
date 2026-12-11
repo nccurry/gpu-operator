@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 
 	kata_v1alpha1 "github.com/NVIDIA/k8s-kata-manager/api/v1alpha1/config"
@@ -1185,9 +1184,12 @@ type DCGMExporterWebConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
-	// Key in the Secret that holds the web config
+	// Key in the Secret that holds the web config. The pattern is the Secret key format, so
+	// a key that can't name a file in the mounted Secret is rejected when the CR is saved.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
 	Key string `json:"key"`
 }
 
@@ -2402,33 +2404,6 @@ func (e *DCGMExporterSpec) IsPodUIDEnabled() bool {
 		return false
 	}
 	return *e.EnablePodUID
-}
-
-// PodLabelAllowlist returns the pod label allowlist to pass to DCGM Exporter, or nil to
-// pass none. With pod labels on and no allowlist in the spec or env, it returns ".*":
-// exporter 4.9 refuses to start without an allowlist, and an empty allowlist has always
-// meant every label. A pod labels or allowlist env var overrides the spec, as it does in
-// the exporter.
-func (e *DCGMExporterSpec) PodLabelAllowlist() []string {
-	if len(e.PodLabelAllowlistRegex) > 0 {
-		return e.PodLabelAllowlistRegex
-	}
-	podLabels := e.IsPodLabelsEnabled()
-	for _, env := range e.Env {
-		switch env.Name {
-		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX":
-			return nil
-		case "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS":
-			// The exporter parses its bool flags with strconv.ParseBool.
-			if enabled, err := strconv.ParseBool(env.Value); err == nil {
-				podLabels = enabled
-			}
-		}
-	}
-	if podLabels {
-		return []string{".*"}
-	}
-	return nil
 }
 
 // IsKubernetesPodMetadataEnabled returns true if any Kubernetes pod metadata

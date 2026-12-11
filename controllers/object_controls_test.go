@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/NVIDIA/k8s-operator-libs/pkg/upgrade"
+	"github.com/go-logr/logr/funcr"
 	secv1 "github.com/openshift/api/security/v1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/require"
@@ -1839,6 +1840,8 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	switch testCase {
 	case "default":
 		output["env"] = map[string]string{}
+		// The asset sets no env, so these are exactly the Operator's variables.
+		output["envNames"] = []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_KUBERNETES", "DCGM_EXPORTER_COLLECTORS", "NODE_NAME", "DCGM_REMOTE_HOSTENGINE_INFO"}
 	case "standalone-dcgm":
 		output["env"] = map[string]string{
 			"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
@@ -1937,6 +1940,13 @@ func TestDCGMExporter(t *testing.T) {
 			}
 			for key, value := range tc.output["env"].(map[string]string) {
 				require.Equal(t, value, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], key), "unexpected value for env var %s on daemonset nvidia-dcgm-exporter", key)
+			}
+			if wantNames, ok := tc.output["envNames"].([]string); ok {
+				var names []string
+				for _, env := range ds.Spec.Template.Spec.Containers[0].Env {
+					names = append(names, env.Name)
+				}
+				require.Equal(t, wantNames, names)
 			}
 
 			// A slow start gets up to 5 minutes before the liveness probe applies.
@@ -2039,8 +2049,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		webConfig      bool
 		args           []string
 		existing       *corev1.ConfigMap
-		wantErr        string
-		// want is the ConfigMap left afterwards: generated, unchanged or absent.
+		// image replaces the repository, image and version fields when set.
+		image       string
+		wantErr     string
+		wantWarning bool
+		// want is the ConfigMap left afterwards: generated, unchanged (the user's, untouched),
+		// kept (the Operator's, untouched) or absent.
 		want string
 	}{
 		"4.9 refuses a web config": {
@@ -2058,6 +2072,15 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			hostNetwork: true,
 			want:        "generated",
 		},
+		"a digest-only image warns and still gets the config": {
+			image:       "nvcr.io/nvidia/k8s/dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed",
+			wantWarning: true,
+			want:        "generated",
+		},
+		"no image is an error before any write": {
+			wantErr: "invalid image specification",
+			want:    "absent",
+		},
 		"4.10 refuses a user ConfigMap": {
 			version:  "4.10.0",
 			existing: &corev1.ConfigMap{Data: stale},
@@ -2070,22 +2093,36 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			wantErr: `remove the dcgm-exporter arg "--address=:9600"`,
 			want:    "absent",
 		},
-		"4.10 updates an owned one only if its UID is unchanged": {
+		"4.10 updates an owned one with the checked UID": {
 			version:  "4.10.0",
 			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned, UID: "configmap-uid"}, Data: stale},
 			want:     "generated",
 		},
-		"4.9 deletes an owned one": {
+		// Pods from the 4.10 template may still mount it until the rollout finishes.
+		"4.9 keeps an owned one": {
 			version:  "4.9.0",
 			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
-			want:     "absent",
+			want:     "kept",
+		},
+		"4.9 refuses a listen arg before any write": {
+			version: "4.9.0",
+			args:    []string{"--address=:9600"},
+			wantErr: `remove the dcgm-exporter arg "--address=:9600"`,
+			want:    "absent",
 		},
 		"4.9 with exporterConfig fails and keeps an owned one": {
 			version:        "4.9.0",
 			exporterConfig: `{"observability":{"logs":{"format":"json"}}}`,
 			existing:       &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
 			wantErr:        "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later",
-			want:           "unchanged",
+			want:           "kept",
+		},
+		"4.9 with a web config fails and keeps an owned one": {
+			version:   "4.9.0",
+			webConfig: true,
+			existing:  &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
+			want:      "kept",
 		},
 		"4.9 keeps a user ConfigMap": {
 			version:  "4.9.0",
@@ -2096,6 +2133,11 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			disabled: true,
 			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
 			want:     "absent",
+		},
+		"disabled keeps a user ConfigMap": {
+			disabled: true,
+			existing: &corev1.ConfigMap{Data: stale},
+			want:     "unchanged",
 		},
 	}
 
@@ -2134,11 +2176,19 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			if test.webConfig {
 				cp.Spec.DCGMExporter.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
 			}
+			if test.image != "" {
+				cp.Spec.DCGMExporter.Repository, cp.Spec.DCGMExporter.Image = "", ""
+				cp.Spec.DCGMExporter.Version = ""
+				t.Setenv("DCGM_EXPORTER_IMAGE", test.image)
+			} else if test.version == "" && !test.disabled {
+				t.Setenv("DCGM_EXPORTER_IMAGE", "")
+			}
 			cp.Spec.Validator = gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"}
+			var logs []string
 			controller := &ClusterPolicyController{
 				ctx:               context.Background(),
 				client:            k8sClient,
-				logger:            ctrl.Log.WithName("test"),
+				logger:            funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 10}),
 				singleton:         cp,
 				operatorNamespace: namespace,
 				runtime:           gpuv1.Containerd,
@@ -2153,6 +2203,10 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+			warned := slices.ContainsFunc(logs, func(line string) bool {
+				return strings.Contains(line, dcgmexporter.UnknownVersionMessage)
+			})
+			require.Equal(t, test.wantWarning, warned, "unknown-version warning")
 
 			actual := &corev1.ConfigMap{}
 			err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: namespace, Name: dcgmexporter.ConfigMapName}, actual)
@@ -2165,6 +2219,14 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				require.Equal(t, stale, actual.Data)
 				require.Len(t, actual.OwnerReferences, len(test.existing.OwnerReferences))
 				return
+			case "kept":
+				require.NoError(t, err)
+				require.Equal(t, stale, actual.Data)
+				require.True(t, metav1.IsControlledBy(actual, cp))
+				return
+			case "generated":
+			default:
+				t.Fatalf("unknown want %q", test.want)
 			}
 			require.NoError(t, err)
 			require.True(t, metav1.IsControlledBy(actual, cp), "the ClusterPolicy must control the ConfigMap")

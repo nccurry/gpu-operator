@@ -47,9 +47,10 @@ func IsLegacyImage(image string) bool {
 	return legacy
 }
 
-// ImageMode is IsLegacyImage that also reports whether the image tag named an exporter
-// version. When it did not, the image gets version 2 mode by assumption, and an older
-// image would fail to start, so callers warn about it.
+// ImageMode reports whether image is an exporter release before 4.10 (legacy), and whether
+// its tag names an exporter version at all (versionKnown). An image without a version tag
+// gets the version 2 config, and an older exporter would then fail its probes, so callers
+// log a warning.
 func ImageMode(image string) (legacy, versionKnown bool) {
 	reference, err := ref.New(image)
 	if err != nil {

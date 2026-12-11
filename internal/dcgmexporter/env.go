@@ -18,6 +18,7 @@ package dcgmexporter
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -27,40 +28,56 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
-const (
-	// DefaultCollectors is the metrics CSV shipped in the exporter image.
-	DefaultCollectors = "/etc/dcgm-exporter/default-counters.csv"
-	// CustomCollectorsKey is the ConfigMap key, and file name, of a custom metrics CSV.
-	CustomCollectorsKey = "dcgm-metrics.csv"
+// DefaultCollectors is the metrics CSV shipped in the exporter image.
+const DefaultCollectors = "/etc/dcgm-exporter/default-counters.csv"
 
-	collectorsEnvName = "DCGM_EXPORTER_COLLECTORS"
+// Names of the exporter env vars that the Operator sets or reads.
+const (
+	CollectorsEnvName        = "DCGM_EXPORTER_COLLECTORS"
+	RemoteHostEngineEnvName  = "DCGM_REMOTE_HOSTENGINE_INFO"
+	HPCJobMappingDirEnvName  = "DCGM_HPC_JOB_MAPPING_DIR"
+	EnableDRAEnvName         = "KUBERNETES_ENABLE_DRA"
+	PodLabelsEnvName         = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
+	PodUIDEnvName            = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
+	PodLabelAllowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
 )
 
-// Settings holds the values the exporter gets, with every default worked out.
-type Settings struct {
-	Collectors        string
-	HostEngine        string
-	HPCJobMappingDir  string
-	DRA               bool
-	PodLabels         bool
-	PodUID            bool
-	PodLabelAllowlist []string
-	customCollectors  bool
+// Options holds the inputs that differ between the CRDs rather than coming from the
+// exporter spec.
+type Options struct {
+	// RemoteHostEngine is the standalone DCGM hostengine address, or empty to run DCGM embedded.
+	RemoteHostEngine string
+	// HostNetwork means the exporter runs on the node network.
+	HostNetwork bool
+	// EnableDRA makes the exporter resolve DRA-allocated devices through ResourceSlices.
+	EnableDRA bool
 }
 
-// Resolve works out the exporter settings from the spec and the CRD's options.
-func Resolve(spec *gpuv1.DCGMExporterSpec, opts RenderOptions) Settings {
+// Settings holds the values the exporter gets, with defaults applied.
+type Settings struct {
+	Collectors        string
+	RemoteHostEngine  string
+	HostNetwork       bool
+	HPCJobMappingDir  string
+	EnableDRA         bool
+	EnablePodLabels   bool
+	EnablePodUID      bool
+	PodLabelAllowlist []string
+}
+
+// Resolve computes the exporter settings from the spec and the CRD's options.
+func Resolve(spec *gpuv1.DCGMExporterSpec, opts Options) Settings {
 	s := Settings{
 		Collectors:        DefaultCollectors,
-		HostEngine:        opts.HostEngine,
-		DRA:               opts.DRA,
-		PodLabels:         spec.IsPodLabelsEnabled(),
-		PodUID:            spec.IsPodUIDEnabled(),
-		PodLabelAllowlist: spec.PodLabelAllowlist(),
+		RemoteHostEngine:  opts.RemoteHostEngine,
+		HostNetwork:       opts.HostNetwork,
+		EnableDRA:         opts.EnableDRA,
+		EnablePodLabels:   spec.IsPodLabelsEnabled(),
+		EnablePodUID:      spec.IsPodUIDEnabled(),
+		PodLabelAllowlist: podLabelAllowlist(spec),
 	}
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
-		s.Collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, CustomCollectorsKey)
-		s.customCollectors = true
+		s.Collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, consts.DCGMExporterMetricsConfigKey)
 	}
 	if spec.IsHPCJobMappingEnabled() {
 		s.HPCJobMappingDir = spec.GetHPCJobMappingDirectory()
@@ -71,73 +88,133 @@ func Resolve(spec *gpuv1.DCGMExporterSpec, opts RenderOptions) Settings {
 	return s
 }
 
+// EnvEnabled reports whether an exporter bool env value is true. The exporter parses
+// its bool flags with strconv.ParseBool, so "1" and "TRUE" count and "yes" does not.
+func EnvEnabled(value string) bool {
+	enabled, err := strconv.ParseBool(value)
+	return err == nil && enabled
+}
+
+// podLabelAllowlist returns the pod label allowlist the Operator passes to the exporter,
+// or nil if the Operator should not set one. With pod labels on and no allowlist in the
+// spec or env, it returns ".*": exporter 4.9 refuses to start without an allowlist, and an
+// empty allowlist has always meant every label. A pod labels or allowlist entry in the
+// user's env overrides the spec, as it does in the exporter.
+func podLabelAllowlist(spec *gpuv1.DCGMExporterSpec) []string {
+	if len(spec.PodLabelAllowlistRegex) > 0 {
+		return spec.PodLabelAllowlistRegex
+	}
+	podLabelsEnabled := spec.IsPodLabelsEnabled()
+	for _, env := range spec.Env {
+		switch env.Name {
+		case PodLabelAllowlistEnvName:
+			return nil
+		case PodLabelsEnvName:
+			if _, err := strconv.ParseBool(env.Value); err == nil {
+				podLabelsEnabled = EnvEnabled(env.Value)
+			}
+		}
+	}
+	if podLabelsEnabled {
+		return []string{".*"}
+	}
+	return nil
+}
+
 // Env returns the operator's exporter env vars, before user env is applied.
 func (s Settings) Env() []corev1.EnvVar {
 	env := []corev1.EnvVar{
 		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
-		{Name: collectorsEnvName, Value: s.Collectors},
-		NodeNameEnv(),
+		{Name: CollectorsEnvName, Value: s.Collectors},
+		nodeNameEnv(),
 	}
-	if s.HostEngine != "" {
-		env = append(env, corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: s.HostEngine})
+	if s.RemoteHostEngine != "" {
+		env = append(env, corev1.EnvVar{Name: RemoteHostEngineEnvName, Value: s.RemoteHostEngine})
 	}
 	if s.HPCJobMappingDir != "" {
-		env = append(env, corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: s.HPCJobMappingDir})
+		env = append(env, corev1.EnvVar{Name: HPCJobMappingDirEnvName, Value: s.HPCJobMappingDir})
 	}
-	if s.DRA {
+	if s.EnableDRA {
 		// The kubelet reports DRA-allocated devices as (pool, device) names rather
 		// than GPU UUIDs, so the exporter needs the ResourceSlice informer to resolve
 		// them. Without this the metrics carry no pod, namespace or container label.
-		env = append(env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
+		env = append(env, corev1.EnvVar{Name: EnableDRAEnvName, Value: "true"})
 	}
-	if s.PodLabels {
-		env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"})
+	if s.EnablePodLabels {
+		env = append(env, corev1.EnvVar{Name: PodLabelsEnvName, Value: "true"})
 	}
-	if s.PodUID {
-		env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"})
+	if s.EnablePodUID {
+		env = append(env, corev1.EnvVar{Name: PodUIDEnvName, Value: "true"})
 	}
 	if len(s.PodLabelAllowlist) > 0 {
 		env = append(env, corev1.EnvVar{
-			Name:  "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
+			Name:  PodLabelAllowlistEnvName,
 			Value: strings.Join(s.PodLabelAllowlist, ","),
 		})
 	}
 	return env
 }
 
-// NodeNameEnv returns the NODE_NAME variable, which every exporter version reads for the
+// nodeNameEnv returns the NODE_NAME variable, which every exporter version reads for the
 // hostname label and to watch only the node's own Pods.
-func NodeNameEnv() corev1.EnvVar {
+func nodeNameEnv() corev1.EnvVar {
 	return corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
 	}}
 }
 
-// MergeUserEnv applies the user's env to env. Each variable the user also sets is
-// dropped, so the container has one entry per name, and the user's variables follow in
-// the order given: the kubelet expands $(VAR) only from variables defined earlier in the
-// list.
+// ContainerEnv returns the exporter container's env: the Operator's variables, then the
+// user's env without the settings the Operator manages. From 4.10 the generated config file
+// holds the Operator's settings, so the Operator sets only the node name, and the config
+// file path comes last. Callers run CheckManaged first, which refuses a user config file
+// on 4.10+, so the path appears once.
+func (s Settings) ContainerEnv(spec *gpuv1.DCGMExporterSpec, legacy bool, logger logr.Logger) []corev1.EnvVar {
+	userEnv, dropped := dropManagedEnv(spec, legacy)
+	if len(dropped) > 0 {
+		// Debug level: this repeats on every reconcile while the values stay in the CR.
+		logger.V(consts.LogLevelDebug).Info("Ignoring dcgm-exporter env vars that the Operator manages", "names", dropped)
+	}
+
+	if legacy {
+		return s.MergeUserEnv(s.Env(), userEnv, logger)
+	}
+	env := s.MergeUserEnv([]corev1.EnvVar{nodeNameEnv()}, userEnv, logger)
+	return append(env, corev1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+}
+
+// MergeUserEnv returns env with the user's variables applied. A user variable replaces
+// the operator's variable of the same name, and when the user sets a name more than once
+// the last entry wins, so the container gets one entry per name. User variables come
+// after the operator's, in the order the user gave them, because the kubelet expands
+// $(VAR) only from variables defined earlier in the list.
 func (s Settings) MergeUserEnv(env []corev1.EnvVar, userEnv []gpuv1.EnvVar, logger logr.Logger) []corev1.EnvVar {
 	if len(userEnv) == 0 {
 		return env
 	}
-	userNames := make(map[string]bool, len(userEnv))
-	for _, u := range userEnv {
-		userNames[u.Name] = true
+
+	lastUserIndex := make(map[string]int, len(userEnv))
+	for i, u := range userEnv {
+		lastUserIndex[u.Name] = i
 	}
+
 	merged := make([]corev1.EnvVar, 0, len(env)+len(userEnv))
 	for _, e := range env {
-		if !userNames[e.Name] {
+		if _, overridden := lastUserIndex[e.Name]; !overridden {
 			merged = append(merged, e)
 		}
 	}
-	for _, u := range userEnv {
+
+	customCollectors := s.Collectors != DefaultCollectors
+	for i, u := range userEnv {
+		if lastUserIndex[u.Name] != i {
+			continue
+		}
 		value := u.Value
-		// Keep existing values working after the custom CSV moved to its own directory.
-		if s.customCollectors && u.Name == collectorsEnvName && value == consts.DCGMExporterOldMetricsConfigPath {
+		// Point a DCGM_EXPORTER_COLLECTORS that still names the old CSV path at the reloading mount.
+		if customCollectors && u.Name == CollectorsEnvName && value == consts.DCGMExporterOldMetricsConfigPath {
 			value = s.Collectors
-			logger.V(consts.LogLevelDebug).Info("Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", u.Value, "to", value)
+			logger.V(consts.LogLevelDebug).Info("Rewriting DCGM_EXPORTER_COLLECTORS to the reloading custom metrics path", "from", u.Value, "to", value)
 		}
 		merged = append(merged, corev1.EnvVar{Name: u.Name, Value: value})
 	}

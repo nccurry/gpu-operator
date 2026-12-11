@@ -1629,7 +1629,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				return
 			}
 
-			legacyEnv := dcgmexporter.Resolve(&spec.DCGMExporter, dcgmExporterRenderOptions(spec)).Env()
+			legacyEnv := dcgmexporter.Resolve(&spec.DCGMExporter, dcgmExporterOptions(spec)).Env()
 			for _, e := range legacyEnv {
 				if _, ok := test.wantEnv[e.Name]; !ok && e.Name != "NODE_NAME" {
 					require.Empty(t, getContainerEnv(&container, e.Name), "env var %s overrides the config file", e.Name)
@@ -2243,6 +2243,11 @@ func TestTransformDCGMExporter(t *testing.T) {
 					Name:      "metrics-config",
 					ReadOnly:  true,
 					MountPath: "/etc/dcgm-exporter/operator/metrics",
+				}, {
+					Name:      "metrics-config",
+					ReadOnly:  true,
+					MountPath: "/etc/dcgm-exporter/dcgm-metrics.csv",
+					SubPath:   "dcgm-metrics.csv",
 				}},
 			}).WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
 				Name: "metrics-config",
@@ -2308,6 +2313,36 @@ func TestTransformDCGMExporter(t *testing.T) {
 					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: ".*"},
 					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+				),
+			}).WithRuntimeClassName("nvidia").
+				WithAutomountServiceAccountToken(true),
+		},
+		{
+			description: "transform dcgm exporter with pod labels enabled via raw env as 1",
+			ds: NewDaemonset().
+				WithContainer(corev1.Container{Name: "dcgm-exporter"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:      "nvcr.io/nvidia/cloud-native",
+					Image:           "dcgm-exporter",
+					Version:         "v1.0.0",
+					ImagePullPolicy: "IfNotPresent",
+					Env: []gpuv1.EnvVar{
+						{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "1"},
+					},
+				},
+				DCGM: gpuv1.DCGMSpec{
+					Enabled: newBoolPtr(true),
+				},
+			},
+			expectedDs: NewDaemonset().WithContainer(corev1.Container{
+				Name:            "dcgm-exporter",
+				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: dcgmExporterEnv(
+					corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: ".*"},
+					corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "1"},
 				),
 			}).WithRuntimeClassName("nvidia").
 				WithAutomountServiceAccountToken(true),

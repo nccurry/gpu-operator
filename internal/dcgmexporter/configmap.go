@@ -30,14 +30,22 @@ import (
 // The generated config ConfigMap has a fixed name, so a user may already have a ConfigMap
 // with that name. These checks make sure the Operator only changes the one its CR controls.
 
+// absentConfigMapUID is the UID CheckConfigMapOwner returns when no ConfigMap exists. No
+// object has it, so an update fails if a ConfigMap appears between the check and the write,
+// while a create ignores it and gets a new UID from the API server.
+const absentConfigMapUID types.UID = "dcgm-exporter-config-absent"
+
 // CheckConfigMapOwner returns an error if a ConfigMap named ConfigMapName exists in
-// namespace and owner does not control it. Otherwise it returns the UID of the checked
-// ConfigMap, or an empty UID if there is none. Set that UID on the desired ConfigMap so
-// that the API server rejects the update if the ConfigMap was replaced after this check.
+// namespace and owner does not control it. Otherwise it returns the UID to set on the
+// desired ConfigMap: the checked one's UID, or one no object has if there is none. The API
+// server then rejects an update if the ConfigMap was replaced or created after this check.
 func CheckConfigMapOwner(ctx context.Context, c client.Client, namespace string, owner metav1.Object) (types.UID, error) {
 	configMap, err := getConfigMap(ctx, c, namespace)
-	if err != nil || configMap == nil {
+	if err != nil {
 		return "", err
+	}
+	if configMap == nil {
+		return absentConfigMapUID, nil
 	}
 	if !metav1.IsControlledBy(configMap, owner) {
 		return "", fmt.Errorf("ConfigMap %s/%s already exists and is not controlled by %s; "+
