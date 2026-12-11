@@ -103,6 +103,12 @@ func TestRenderConfig(t *testing.T) {
 				enrichment(config)["hpc_jobs"] = "auto"
 			},
 		},
+		"web config": {
+			spec: gpuv1.DCGMExporterSpec{WebConfig: webConfig},
+			update: func(config map[string]any) {
+				config["server"] = map[string]any{"listen_health": ":9401", "web_config_file": "/etc/dcgm-exporter/operator/web-config/web.yaml"}
+			},
+		},
 	}
 
 	for name, test := range tests {
@@ -137,6 +143,12 @@ func TestRenderConfig(t *testing.T) {
 			require.Equal(t, expected, actual)
 		})
 	}
+}
+
+func TestCheckLegacyImageConfig(t *testing.T) {
+	require.NoError(t, CheckLegacyImageConfig(&gpuv1.DCGMExporterSpec{}))
+	require.ErrorContains(t, CheckLegacyImageConfig(&gpuv1.DCGMExporterSpec{WebConfig: webConfig}),
+		"spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later")
 }
 
 func metric(config map[string]any) map[string]any {

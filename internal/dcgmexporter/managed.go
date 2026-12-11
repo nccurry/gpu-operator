@@ -63,6 +63,12 @@ var managedSettings = []managedSetting{
 			"set hpcJobMapping.directory instead",
 		appliesTo: func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
 	},
+	{
+		env:       "DCGM_EXPORTER_WEB_CONFIG_FILE",
+		args:      []string{"web-config-file"},
+		reason:    "the web config file from webConfig for DCGM Exporter 4.10 and later",
+		appliesTo: func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
+	},
 }
 
 func managedFor(spec *gpuv1.DCGMExporterSpec, legacy bool) []managedSetting {

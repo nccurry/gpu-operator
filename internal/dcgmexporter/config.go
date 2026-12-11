@@ -37,6 +37,8 @@ const (
 	ConfigDirectory = "/etc/dcgm-exporter/operator/config"
 	// ConfigFilePath is the generated config file in the container.
 	ConfigFilePath = ConfigDirectory + "/" + ConfigFileName
+	// WebConfigDirectory is where the web config Secret is mounted.
+	WebConfigDirectory = "/etc/dcgm-exporter/operator/web-config"
 	// ConfigFileEnvName tells the exporter which config file to read.
 	ConfigFileEnvName = "DCGM_EXPORTER_CONFIG_FILE"
 	// ConfigHashAnnotation rolls the exporter Pods when the generated config changes,
@@ -100,6 +102,11 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 	if settings.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
+	server := map[string]any{"listen_health": healthListen}
+	if spec.WebConfig != nil {
+		// The web config file is only at this path when the Operator mounts the Secret.
+		server["web_config_file"] = WebConfigDirectory + "/" + spec.WebConfig.Key
+	}
 
 	config := map[string]any{
 		"version": 2,
@@ -116,7 +123,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 				"listen": fmt.Sprintf(":%d", metricsPort),
 			},
 		},
-		"server": map[string]any{"listen_health": healthListen},
+		"server": server,
 	}
 	if len(sources) > 0 {
 		config["sources"] = sources
@@ -133,4 +140,14 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 func ConfigHash(config []byte) string {
 	sum := sha256.Sum256(config)
 	return hex.EncodeToString(sum[:])
+}
+
+// CheckLegacyImageConfig returns an error if spec sets webConfig. Call it for exporters
+// before 4.10, which serve the probes on the metrics port over plain HTTP, so HTTPS would
+// fail them.
+func CheckLegacyImageConfig(spec *gpuv1.DCGMExporterSpec) error {
+	if spec.WebConfig != nil {
+		return fmt.Errorf("spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later; remove it or use a newer exporter image")
+	}
+	return nil
 }

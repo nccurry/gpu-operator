@@ -349,11 +349,12 @@ dcgmExporter:
   imagePullPolicy: IfNotPresent
   # Env vars override the Operator's exporter settings, except the ones that the Service,
   # probes and mounts depend on:
-  #   DCGM_EXPORTER_LISTEN       always ignored
-  #   DCGM_HPC_JOB_MAPPING_DIR   ignored while hpcJobMapping is enabled
-  #   DCGM_EXPORTER_CONFIG_FILE  reconcile error with exporter 4.10 and later
+  #   DCGM_EXPORTER_LISTEN           always ignored
+  #   DCGM_HPC_JOB_MAPPING_DIR       ignored while hpcJobMapping is enabled
+  #   DCGM_EXPORTER_WEB_CONFIG_FILE  ignored with exporter 4.10 and later while webConfig is set
+  #   DCGM_EXPORTER_CONFIG_FILE      reconcile error with exporter 4.10 and later
   # The matching args stop the reconcile with an error under the same conditions:
-  # --address or -a, --hpc-job-mapping-dir, and --config-file.
+  # --address or -a, --hpc-job-mapping-dir, --web-config-file, and --config-file.
   env: []
   resources: {}
   hostPID: false
@@ -373,10 +374,22 @@ dcgmExporter:
   # podLabelAllowlistRegex:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
+  # Secret in the Operator namespace whose key holds the exporter web config, which turns on
+  # TLS, basic auth or both for the metrics port. Requires exporter 4.10 or later. The Operator mounts the whole Secret
+  # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there. Also set
+  # serviceMonitor.scheme: https and, for a certificate from a private CA,
+  # serviceMonitor.tlsConfig. Anyone who can edit the ClusterPolicy or GPUCluster can mount
+  # any Secret in the Operator namespace this way, or send one through serviceMonitor
+  # basicAuth, so limit edit access to people who may read those Secrets.
+  webConfig:
+    name: ""
+    key: ""
   service:
     # Annotations for the DCGM Exporter Service.
     annotations: {}
     internalTrafficPolicy: Cluster
+  # serviceMonitor also takes scheme, tlsConfig and basicAuth, which are copied to the
+  # ServiceMonitor endpoint. Set scheme: https when the web config turns on TLS.
   serviceMonitor:
     enabled: true
     interval: 15s

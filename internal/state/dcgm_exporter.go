@@ -164,6 +164,11 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	if err := dcgmexporter.CheckManaged(spec, legacy); err != nil {
 		return nil, err
 	}
+	if legacy {
+		if err := dcgmexporter.CheckLegacyImageConfig(spec); err != nil {
+			return nil, err
+		}
+	}
 
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil {
@@ -198,7 +203,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	// Exporters from 4.10 read their settings from the generated config instead of env vars.
-	generatedConfig, generatedConfigHash, generatedConfigUID := "", "", ""
+	generatedConfig, generatedConfigHash, generatedConfigUID, webConfigSecretName := "", "", "", ""
 	if !legacy {
 		if !versionKnown {
 			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
@@ -214,6 +219,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		// The object hash includes the UID, so the first sync after the ConfigMap is created
 		// sees a new hash and writes it one extra time. Later syncs leave it alone.
 		generatedConfig, generatedConfigHash, generatedConfigUID = string(data), dcgmexporter.ConfigHash(data), string(uid)
+		if spec.WebConfig != nil {
+			webConfigSecretName = spec.WebConfig.Name
+		}
 	}
 	env := settings.ContainerEnv(spec, legacy, log.FromContext(ctx))
 
@@ -241,6 +249,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		GeneratedConfig:              generatedConfig,
 		GeneratedConfigHash:          generatedConfigHash,
 		GeneratedConfigUID:           generatedConfigUID,
+		WebConfigSecretName:          webConfigSecretName,
 		ConfigFile: dcgmExporterConfigFileNames{
 			ConfigMapName:  dcgmexporter.ConfigMapName,
 			FileName:       dcgmexporter.ConfigFileName,
@@ -250,6 +259,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 			HealthPort:     dcgmexporter.HealthPort,
 			LivenessPath:   dcgmexporter.LivenessPath,
 			ReadinessPath:  dcgmexporter.ReadinessPath,
+			WebConfigDir:   dcgmexporter.WebConfigDirectory,
 		},
 	}, nil
 }

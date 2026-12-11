@@ -125,6 +125,9 @@ type dcgmExporterRenderData struct {
 	// GeneratedConfigHash is the hash of GeneratedConfig, set as a Pod annotation so that a
 	// config change rolls the Pods.
 	GeneratedConfigHash string
+	// WebConfigSecretName is the web config Secret to mount. It is set only with
+	// GeneratedConfig, because only the generated config points the exporter at it.
+	WebConfigSecretName string
 	// GeneratedConfigUID is the UID of the existing generated config ConfigMap, or empty if
 	// there is none. The API server then rejects the update if that ConfigMap was replaced.
 	GeneratedConfigUID string
@@ -143,6 +146,7 @@ type dcgmExporterConfigFileNames struct {
 	HealthPort     int
 	LivenessPath   string
 	ReadinessPath  string
+	WebConfigDir   string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It

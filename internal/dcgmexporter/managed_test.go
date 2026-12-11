@@ -25,7 +25,10 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-var hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+var (
+	hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+	webConfig  = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
+)
 
 func TestDropManagedEnv(t *testing.T) {
 	env := []gpuv1.EnvVar{
@@ -33,12 +36,21 @@ func TestDropManagedEnv(t *testing.T) {
 		{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
 		{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom.yaml"},
 		{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
+		{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"},
 	}
 	tests := map[string]struct {
 		legacy      bool
 		hpc         *gpuv1.DCGMExporterHPCJobMappingConfig
+		webConfig   *gpuv1.DCGMExporterWebConfig
 		wantDropped []string
 	}{
+		"before 4.10 with webConfig": {
+			legacy: true, webConfig: webConfig, wantDropped: []string{"DCGM_EXPORTER_LISTEN"},
+		},
+		"4.10 with webConfig": {
+			webConfig:   webConfig,
+			wantDropped: []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE", "DCGM_EXPORTER_WEB_CONFIG_FILE"},
+		},
 		"before 4.10": {
 			legacy: true, wantDropped: []string{"DCGM_EXPORTER_LISTEN"},
 		},
@@ -56,7 +68,7 @@ func TestDropManagedEnv(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc}
+			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc, WebConfig: test.webConfig}
 			kept, dropped := dropManagedEnv(spec, test.legacy)
 			require.Equal(t, test.wantDropped, dropped)
 			for _, e := range env {
@@ -69,11 +81,12 @@ func TestDropManagedEnv(t *testing.T) {
 
 func TestCheckManaged(t *testing.T) {
 	tests := map[string]struct {
-		legacy  bool
-		hpc     *gpuv1.DCGMExporterHPCJobMappingConfig
-		args    []string
-		env     []gpuv1.EnvVar
-		wantErr string
+		legacy    bool
+		hpc       *gpuv1.DCGMExporterHPCJobMappingConfig
+		webConfig bool
+		args      []string
+		env       []gpuv1.EnvVar
+		wantErr   string
 	}{
 		"no args":            {},
 		"other flags":        {args: []string{"-f", "/etc/custom.csv", "--collect-interval=10000"}},
@@ -114,11 +127,20 @@ func TestCheckManaged(t *testing.T) {
 		"HPC directory without HPC job mapping": {
 			args: []string{"--hpc-job-mapping-dir", "/custom/hpc"},
 		},
+		"web config file with webConfig": {
+			webConfig: true, args: []string{"--web-config-file", "/web.yaml"}, wantErr: `arg "--web-config-file"`,
+		},
+		"web config file with webConfig before 4.10": {
+			legacy: true, webConfig: true, args: []string{"--web-config-file", "/web.yaml"},
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: test.args, Env: test.env, HPCJobMapping: test.hpc}
+			if test.webConfig {
+				spec.WebConfig = webConfig
+			}
 			err := CheckManaged(spec, test.legacy)
 			if test.wantErr == "" {
 				require.NoError(t, err)

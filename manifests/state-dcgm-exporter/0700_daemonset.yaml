@@ -151,6 +151,11 @@ spec:
           readOnly: true
           mountPath: {{ .ConfigFile.Directory }}
         {{- end }}
+        {{- if .WebConfigSecretName }}
+        - name: web-config
+          readOnly: true
+          mountPath: {{ .ConfigFile.WebConfigDir }}
+        {{- end }}
         {{- if .MetricsConfigName }}
         # The directory mount reloads when the ConfigMap changes; the subPath mount at the old
         # path keeps args that name it working.
@@ -175,6 +180,11 @@ spec:
       - name: generated-config
         configMap:
           name: {{ .ConfigFile.ConfigMapName }}
+      {{- end }}
+      {{- if .WebConfigSecretName }}
+      - name: web-config
+        secret:
+          secretName: {{ .WebConfigSecretName | quote }}
       {{- end }}
       {{- if .MetricsConfigName }}
       - name: metrics-config

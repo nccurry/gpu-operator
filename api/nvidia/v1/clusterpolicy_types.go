@@ -190,9 +190,25 @@ type ServiceMonitorConfig struct {
 	MetricRelabelings []*promv1.RelabelConfig `json:"metricRelabelings,omitempty"`
 }
 
-// The Alias for backward compatibility
-// This points the old name to the new struct definition
-type DCGMExporterServiceMonitorConfig = ServiceMonitorConfig
+// DCGMExporterServiceMonitorConfig defines the ServiceMonitor options for NVIDIA DCGM Exporter
+type DCGMExporterServiceMonitorConfig struct {
+	ServiceMonitorConfig `json:",inline"`
+
+	// Scheme to use when scraping metrics. Set it to https when webConfig turns on TLS.
+	// +kubebuilder:validation:Optional
+	Scheme *promv1.Scheme `json:"scheme,omitempty"`
+
+	// TLSConfig to use when scraping metrics over HTTPS
+	// +kubebuilder:validation:Optional
+	TLSConfig *promv1.SafeTLSConfig `json:"tlsConfig,omitempty"`
+
+	// BasicAuth to use when scraping metrics. Prometheus reads the referenced Secrets in the
+	// Operator namespace and sends the credentials to the scrape target, so grant edit access
+	// to this CR only to people who may read Secrets in that namespace. The same applies to
+	// the Secrets that tlsConfig references.
+	// +kubebuilder:validation:Optional
+	BasicAuth *promv1.BasicAuth `json:"basicAuth,omitempty"`
+}
 
 // OperatorSpec describes configuration options for the operator
 type OperatorSpec struct {
@@ -1042,7 +1058,8 @@ type DCGMExporterSpec struct {
 
 	// Optional: List of arguments. The reconcile fails if an arg sets a setting the Operator
 	// manages: --address or -a always, --hpc-job-mapping-dir while hpcJobMapping is enabled,
-	// and --config-file with DCGM Exporter 4.10 or later.
+	// and with DCGM Exporter 4.10 or later --config-file, and --web-config-file while webConfig
+	// is set.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Arguments"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
@@ -1055,8 +1072,9 @@ type DCGMExporterSpec struct {
 
 	// Optional: List of environment variables. They override the Operator's exporter settings,
 	// except that the Operator ignores DCGM_EXPORTER_LISTEN, ignores DCGM_HPC_JOB_MAPPING_DIR
-	// while hpcJobMapping is enabled, and with DCGM Exporter 4.10 or later fails the reconcile
-	// on DCGM_EXPORTER_CONFIG_FILE.
+	// while hpcJobMapping is enabled, and with DCGM Exporter 4.10 or later ignores
+	// DCGM_EXPORTER_WEB_CONFIG_FILE while webConfig is set and fails the reconcile on
+	// DCGM_EXPORTER_CONFIG_FILE.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Environment Variables"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
@@ -1067,10 +1085,22 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
 
+	// Optional: Secret in the Operator namespace whose key holds the exporter web config
+	// (the Prometheus exporter-toolkit format, which sets TLS and basic auth), used to serve
+	// metrics over HTTPS. The Operator mounts the whole Secret at
+	// /etc/dcgm-exporter/operator/web-config, so the web config can point at cert and key
+	// files in the same Secret, for example
+	// cert_file: /etc/dcgm-exporter/operator/web-config/tls.crt.
+	// Requires DCGM Exporter 4.10 or later.
+	// +kubebuilder:validation:Optional
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Web config Secret for NVIDIA DCGM Exporter"
+	WebConfig *DCGMExporterWebConfig `json:"webConfig,omitempty"`
+
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceMonitor configuration for NVIDIA DCGM Exporter"
-	ServiceMonitor *ServiceMonitorConfig `json:"serviceMonitor,omitempty"`
+	ServiceMonitor *DCGMExporterServiceMonitorConfig `json:"serviceMonitor,omitempty"`
 
 	// Optional: Service configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1151,6 +1181,27 @@ type DCGMExporterMetricsConfig struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
 	Name string `json:"name,omitempty"`
+}
+
+// DCGMExporterWebConfig names the Secret key that holds the DCGM Exporter web config
+type DCGMExporterWebConfig struct {
+	// Name of the Secret in the Operator namespace. The Operator mounts the whole Secret into
+	// the exporter Pods, so anyone who can edit this CR can expose any Secret in that namespace
+	// to them.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
+
+	// Key in the Secret that holds the web config. The pattern is the Secret key format, so
+	// a key that can't name a file in the mounted Secret is rejected when the CR is saved.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
+	// +kubebuilder:validation:XValidation:rule="self != '.' && self != '..' && !self.startsWith('..')",message="key must not be '.', '..' or start with '..'"
+	Key string `json:"key"`
 }
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter
