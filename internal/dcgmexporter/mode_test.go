@@ -34,6 +34,8 @@ func TestIsLegacyImage(t *testing.T) {
 	}{
 		"release":                {image: repo + ":4.9.0", want: true},
 		"release with v prefix":  {image: repo + ":v4.9.0", want: true},
+		"4.8 release":            {image: repo + ":4.8.4", want: true},
+		"4.8 paired":             {image: repo + ":4.6.0-4.8.3-ubuntu22.04", want: true},
 		"paired distroless":      {image: repo + ":4.7.0-4.9.0-distroless", want: true},
 		"paired ubuntu":          {image: repo + ":4.4.2-4.7.0-ubuntu22.04", want: true},
 		"paired ubi":             {image: repo + ":4.2.3-4.1.1-ubi9", want: true},

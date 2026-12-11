@@ -1508,6 +1508,11 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
 			},
 		},
+		"4.8 keeps the env vars": {
+			version:    "4.6.0-4.8.3-ubuntu22.04",
+			wantLegacy: true,
+			wantEnv:    map[string]string{"DCGM_EXPORTER_LISTEN": ":9400", "DCGM_EXPORTER_KUBERNETES": "true"},
+		},
 		"4.9 on the host network": {
 			version:     "4.7.0-4.9.0-distroless",
 			hostNetwork: true,
