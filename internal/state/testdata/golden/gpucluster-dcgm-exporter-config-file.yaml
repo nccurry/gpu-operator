@@ -152,6 +152,7 @@ metadata:
     app.kubernetes.io/component: nvidia-dcgm-exporter
   name: nvidia-dcgm-exporter-generated-config
   namespace: test-operator
+  uid: dcgm-exporter-config-absent
 ---
 apiVersion: apps/v1
 kind: DaemonSet

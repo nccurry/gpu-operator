@@ -49,22 +49,15 @@ const (
 	HealthPortName = "health"
 	// HealthPort is the port of the exporter's health listener.
 	HealthPort = 9401
+	// LivenessPath and ReadinessPath are the health listener's probe endpoints.
+	LivenessPath  = "/healthz"
+	ReadinessPath = "/readyz"
 
 	metricsPort = 9400
 )
 
-// RenderOptions are the exporter settings that come from outside the DCGMExporterSpec.
-type RenderOptions struct {
-	// HostEngine is the standalone DCGM address, or empty for the embedded host engine.
-	HostEngine string
-	// HostNetwork means the exporter runs on the node network.
-	HostNetwork bool
-	// DRA turns on device attribution through Kubernetes ResourceSlices.
-	DRA bool
-}
-
 // RenderConfig builds the version 2 exporter config from the typed CR settings.
-func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, error) {
+func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error) {
 	settings := Resolve(spec, options)
 
 	// The exporter treats an omitted enrichment switch as auto, so set all of them.
@@ -76,23 +69,23 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 	}
 	sources := map[string]any{}
 
-	if settings.HostEngine != "" {
-		sources["dcgm"] = map[string]any{"hostengine": settings.HostEngine}
+	if settings.RemoteHostEngine != "" {
+		sources["dcgm"] = map[string]any{"hostengine": settings.RemoteHostEngine}
 	}
 
-	if settings.PodUID || settings.PodLabels {
+	if settings.EnablePodUID || settings.EnablePodLabels {
 		allow := settings.PodLabelAllowlist
 		// The exporter requires an allowlist even with only the pod UID on.
 		if len(allow) == 0 {
 			allow = []string{".*"}
 		}
 		sources["kubernetes"] = map[string]any{
-			"pod_uid":    settings.PodUID,
-			"pod_labels": map[string]any{"enabled": settings.PodLabels, "allow": allow},
+			"pod_uid":    settings.EnablePodUID,
+			"pod_labels": map[string]any{"enabled": settings.EnablePodLabels, "allow": allow},
 		}
 	}
 
-	if settings.DRA {
+	if settings.EnableDRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
 	}
@@ -104,7 +97,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 
 	healthListen := fmt.Sprintf(":%d", HealthPort)
 	// On the node network, keep the health listener off the node's public addresses.
-	if options.HostNetwork {
+	if settings.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
 	server := map[string]any{"listen_health": healthListen}

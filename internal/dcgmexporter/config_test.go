@@ -28,7 +28,7 @@ import (
 func TestRenderConfig(t *testing.T) {
 	tests := map[string]struct {
 		spec    gpuv1.DCGMExporterSpec
-		options RenderOptions
+		options Options
 		// update changes the default config into the expected one.
 		update func(config map[string]any)
 	}{
@@ -42,13 +42,13 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"standalone host engine": {
-			options: RenderOptions{HostEngine: "nvidia-dcgm:5555"},
+			options: Options{RemoteHostEngine: "nvidia-dcgm:5555"},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dcgm": map[string]any{"hostengine": "nvidia-dcgm:5555"}}
 			},
 		},
 		"host networking binds health to loopback": {
-			options: RenderOptions{HostNetwork: true},
+			options: Options{HostNetwork: true},
 			update: func(config map[string]any) {
 				config["server"] = map[string]any{"listen_health": "127.0.0.1:9401"}
 			},
@@ -72,7 +72,7 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"DRA": {
-			options: RenderOptions{DRA: true},
+			options: Options{EnableDRA: true},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dra": map[string]any{"mode": "kubernetes"}}
 				enrichment(config)["dra"] = "auto"

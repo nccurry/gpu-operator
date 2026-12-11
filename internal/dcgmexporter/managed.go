@@ -35,16 +35,18 @@ type managedSetting struct {
 	// refuseEnv refuses the env var instead of dropping it, because it replaces the whole
 	// generated config rather than one setting in it.
 	refuseEnv bool
-	managed   func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool
+
+	// appliesTo reports whether the Operator manages this setting for spec and the image mode.
+	appliesTo func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool
 }
 
 // managedSettings is the one list of the settings that user env vars and args can't change.
 var managedSettings = []managedSetting{
 	{
-		env:     "DCGM_EXPORTER_LISTEN",
-		args:    []string{"address", "a"},
-		reason:  "the metrics listen address, which the Service and probes use",
-		managed: func(*gpuv1.DCGMExporterSpec, bool) bool { return true },
+		env:       "DCGM_EXPORTER_LISTEN",
+		args:      []string{"address", "a"},
+		reason:    "the metrics listen address, which the Service scrapes",
+		appliesTo: func(*gpuv1.DCGMExporterSpec, bool) bool { return true },
 	},
 	{
 		env:  ConfigFileEnvName,
@@ -52,36 +54,37 @@ var managedSettings = []managedSetting{
 		reason: "the config file for DCGM Exporter 4.10 and later; " +
 			"set exporter settings with the dcgmExporter fields and env vars instead",
 		refuseEnv: true,
-		managed:   func(_ *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy },
+		appliesTo: func(_ *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy },
 	},
 	{
-		env:     "DCGM_HPC_JOB_MAPPING_DIR",
-		args:    []string{"hpc-job-mapping-dir"},
-		reason:  "the HPC job mapping directory, which it mounts, while hpcJobMapping is enabled; set hpcJobMapping.directory instead",
-		managed: func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
+		env:  "DCGM_HPC_JOB_MAPPING_DIR",
+		args: []string{"hpc-job-mapping-dir"},
+		reason: "the HPC job mapping directory, which it mounts, while hpcJobMapping is enabled; " +
+			"set hpcJobMapping.directory instead",
+		appliesTo: func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
 	},
 	{
-		env:     "DCGM_EXPORTER_WEB_CONFIG_FILE",
-		args:    []string{"web-config-file"},
-		reason:  "the web config file from webConfig for DCGM Exporter 4.10 and later",
-		managed: func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
+		env:       "DCGM_EXPORTER_WEB_CONFIG_FILE",
+		args:      []string{"web-config-file"},
+		reason:    "the web config file from webConfig for DCGM Exporter 4.10 and later",
+		appliesTo: func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
 	},
 }
 
 func managedFor(spec *gpuv1.DCGMExporterSpec, legacy bool) []managedSetting {
 	var settings []managedSetting
 	for _, s := range managedSettings {
-		if s.managed(spec, legacy) {
+		if s.appliesTo(spec, legacy) {
 			settings = append(settings, s)
 		}
 	}
 	return settings
 }
 
-// DropManagedEnv returns spec.Env without the managed variables, and the names it dropped.
+// dropManagedEnv returns spec.Env without the managed variables, and the names it dropped.
 // Dropping them instead of failing lets values written for older Operators keep working.
 // spec is not changed.
-func DropManagedEnv(spec *gpuv1.DCGMExporterSpec, legacy bool) (kept []gpuv1.EnvVar, dropped []string) {
+func dropManagedEnv(spec *gpuv1.DCGMExporterSpec, legacy bool) (kept []gpuv1.EnvVar, dropped []string) {
 	managed := managedFor(spec, legacy)
 	for _, e := range spec.Env {
 		if slices.ContainsFunc(managed, func(s managedSetting) bool { return s.env == e.Name }) {
