@@ -17,7 +17,6 @@
 package state
 
 import (
-	"context"
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -28,18 +27,11 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/daemonset"
 )
 
-// renderWithDaemonSetRollout applies GPUCluster rollout overrides before any objects are synced.
-func (s *stateSkel) renderWithDaemonSetRollout(
-	ctx context.Context, data any, settings *gpuv1.DaemonsetsSpec,
-) ([]*unstructured.Unstructured, error) {
-	objects, err := s.renderObjects(ctx, data)
-	if err != nil {
-		return nil, err
-	}
-
+// applyDaemonSetRollout applies the GPUCluster rollout overrides to rendered DaemonSets.
+func applyDaemonSetRollout(objects []*unstructured.Unstructured, settings *gpuv1.DaemonsetsSpec) error {
 	if settings.UpdateStrategy != string(appsv1.OnDeleteDaemonSetStrategyType) &&
 		(settings.RollingUpdate == nil || settings.RollingUpdate.MaxUnavailable == "") {
-		return objects, nil
+		return nil
 	}
 
 	for _, object := range objects {
@@ -49,22 +41,22 @@ func (s *stateSkel) renderWithDaemonSetRollout(
 
 		fields, _, err := unstructured.NestedMap(object.Object, "spec", "updateStrategy")
 		if err != nil {
-			return nil, fmt.Errorf("read %s update strategy: %w", object.GetName(), err)
+			return fmt.Errorf("read %s update strategy: %w", object.GetName(), err)
 		}
 		var strategy appsv1.DaemonSetUpdateStrategy
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(fields, &strategy); err != nil {
-			return nil, fmt.Errorf("decode %s update strategy: %w", object.GetName(), err)
+			return fmt.Errorf("decode %s update strategy: %w", object.GetName(), err)
 		}
 		if err := daemonset.ApplyUpdateStrategy(&strategy, settings); err != nil {
-			return nil, err
+			return err
 		}
 		fields, err = runtime.DefaultUnstructuredConverter.ToUnstructured(&strategy)
 		if err != nil {
-			return nil, fmt.Errorf("encode %s update strategy: %w", object.GetName(), err)
+			return fmt.Errorf("encode %s update strategy: %w", object.GetName(), err)
 		}
 		if err := unstructured.SetNestedMap(object.Object, fields, "spec", "updateStrategy"); err != nil {
-			return nil, fmt.Errorf("set %s update strategy: %w", object.GetName(), err)
+			return fmt.Errorf("set %s update strategy: %w", object.GetName(), err)
 		}
 	}
-	return objects, nil
+	return nil
 }

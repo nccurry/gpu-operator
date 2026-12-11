@@ -100,7 +100,7 @@ func (s *configurableState) getManifestObjects(ctx context.Context, cr *nvidiav1
 		return nil, err
 	}
 
-	return s.renderWithDaemonSetRollout(ctx, renderData, &cr.Spec.Daemonsets)
+	return s.renderWithDaemonSetSettings(ctx, renderData, &cr.Spec.Daemonsets)
 }
 
 // imagePath returns the operand image from the CR overrides, or from imageEnvName.
