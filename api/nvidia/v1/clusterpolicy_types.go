@@ -1073,8 +1073,11 @@ type DCGMExporterSpec struct {
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
 
 	// Optional: Secret in the Operator namespace whose key holds the exporter web config
-	// (exporter-toolkit format), used to serve metrics over HTTPS. The Operator mounts the
-	// whole Secret, so the web config can name cert and key files from the same Secret.
+	// (the Prometheus exporter-toolkit format, which sets TLS and basic auth), used to serve
+	// metrics over HTTPS. The Operator mounts the whole Secret at
+	// /etc/dcgm-exporter/operator/web-config, so the web config can point at cert and key
+	// files in the same Secret, for example
+	// cert_file: /etc/dcgm-exporter/operator/web-config/tls.crt.
 	// Requires DCGM Exporter 4.10 or later.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
