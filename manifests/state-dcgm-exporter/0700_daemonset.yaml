@@ -172,7 +172,7 @@ spec:
         {{- if .HPCJobMappingDir }}
         - name: hpc-job-mapping
           readOnly: true
-          mountPath: {{ .HPCJobMappingDir }}
+          mountPath: {{ .HPCJobMappingDir | quote }}
         {{- end }}
       volumes:
       - name: pod-gpu-resources
@@ -189,6 +189,6 @@ spec:
       {{- if .HPCJobMappingDir }}
       - name: hpc-job-mapping
         hostPath:
-          path: {{ .HPCJobMappingDir }}
+          path: {{ .HPCJobMappingDir | quote }}
           type: DirectoryOrCreate
       {{- end }}
