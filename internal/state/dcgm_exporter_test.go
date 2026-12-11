@@ -822,11 +822,18 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		image       string
 		wantErr     string
 		wantWarning bool
+		// wantInConfig is text the generated config must contain.
+		wantInConfig string
 		// want is the ConfigMap left afterwards: generated, unchanged (the user's, untouched),
 		// kept (the Operator's, untouched) or absent.
 		want string
 	}{
 		"4.10 creates it": {version: "4.10.0", want: "generated"},
+		// The env var overrides pod_labels.enabled, and the exporter refuses it without an allowlist.
+		"4.10 with pod labels on in env writes an allowlist": {
+			version: "4.10.0", env: []nvidiav1.EnvVar{{Name: dcgmexporter.PodLabelsEnvName, Value: "true"}},
+			want: "generated", wantInConfig: "allow:\n      - .*",
+		},
 		"a digest-only image warns and still gets the config": {
 			image:       "nvcr.io/nvidia/k8s/dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed",
 			wantWarning: true, want: "generated",
@@ -951,6 +958,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, stale, actual.Data)
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health")
+				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], test.wantInConfig)
 				require.True(t, metav1.IsControlledBy(actual, cr), "the GPUCluster must control the ConfigMap")
 				if test.existing {
 					require.Equal(t, types.UID("configmap-uid"), updatedUID)

@@ -71,9 +71,11 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 		sources["dcgm"] = map[string]any{"hostengine": settings.RemoteHostEngine}
 	}
 
-	if settings.EnablePodUID || settings.EnablePodLabels {
+	// A user env var can turn pod labels on, which Resolve reports as an allowlist. The exporter
+	// refuses enabled pod labels without an allowlist, so write it whenever there is one.
+	if settings.EnablePodUID || settings.EnablePodLabels || len(settings.PodLabelAllowlist) > 0 {
 		allow := settings.PodLabelAllowlist
-		// The exporter requires an allowlist even with only the pod UID on.
+		// With only the pod UID on, .* is the allowlist that pod labels would get by default.
 		if len(allow) == 0 {
 			allow = []string{".*"}
 		}
