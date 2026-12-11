@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 
 	kata_v1alpha1 "github.com/NVIDIA/k8s-kata-manager/api/v1alpha1/config"
 	upgrade_v1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -190,9 +192,22 @@ type ServiceMonitorConfig struct {
 	MetricRelabelings []*promv1.RelabelConfig `json:"metricRelabelings,omitempty"`
 }
 
-// The Alias for backward compatibility
-// This points the old name to the new struct definition
-type DCGMExporterServiceMonitorConfig = ServiceMonitorConfig
+// DCGMExporterServiceMonitorConfig defines the ServiceMonitor options for NVIDIA DCGM Exporter
+type DCGMExporterServiceMonitorConfig struct {
+	ServiceMonitorConfig `json:",inline"`
+
+	// Scheme to use when scraping metrics. Set it to https when webConfig turns on TLS.
+	// +kubebuilder:validation:Optional
+	Scheme *promv1.Scheme `json:"scheme,omitempty"`
+
+	// TLSConfig to use when scraping metrics over HTTPS
+	// +kubebuilder:validation:Optional
+	TLSConfig *promv1.SafeTLSConfig `json:"tlsConfig,omitempty"`
+
+	// BasicAuth to use when scraping metrics
+	// +kubebuilder:validation:Optional
+	BasicAuth *promv1.BasicAuth `json:"basicAuth,omitempty"`
+}
 
 // OperatorSpec describes configuration options for the operator
 type OperatorSpec struct {
@@ -1060,10 +1075,30 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
 
+	// Optional: DCGM Exporter YAML config that the Operator merges over the config it
+	// generates. The Operator keeps its own version, server.listen_health,
+	// outputs.prometheus type and listen, when hpcJobMapping is enabled,
+	// sources.hpc_jobs.mapping_dir, and, when webConfig is set,
+	// server.web_config_file. Requires DCGM Exporter 4.10 or later; with an
+	// older image the reconcile fails. Exporter env vars and args override it.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	ExporterConfig *apiextensionsv1.JSON `json:"exporterConfig,omitempty"`
+
+	// Optional: Secret in the Operator namespace whose key holds the exporter web config
+	// (exporter-toolkit format), used to serve metrics over HTTPS. The Operator mounts the
+	// whole Secret, so the web config can name cert and key files from the same Secret.
+	// Requires DCGM Exporter 4.10 or later.
+	// +kubebuilder:validation:Optional
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Web config Secret for NVIDIA DCGM Exporter"
+	WebConfig *DCGMExporterWebConfig `json:"webConfig,omitempty"`
+
 	// Optional: ServiceMonitor configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceMonitor configuration for NVIDIA DCGM Exporter"
-	ServiceMonitor *ServiceMonitorConfig `json:"serviceMonitor,omitempty"`
+	ServiceMonitor *DCGMExporterServiceMonitorConfig `json:"serviceMonitor,omitempty"`
 
 	// Optional: Service configuration for NVIDIA DCGM Exporter
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1142,6 +1177,19 @@ type DCGMExporterMetricsConfig struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
 	Name string `json:"name,omitempty"`
+}
+
+// DCGMExporterWebConfig names the Secret key that holds the DCGM Exporter web config
+type DCGMExporterWebConfig struct {
+	// Name of the Secret in the Operator namespace
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Key in the Secret that holds the web config
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
 }
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter
@@ -2355,6 +2403,33 @@ func (e *DCGMExporterSpec) IsPodUIDEnabled() bool {
 		return false
 	}
 	return *e.EnablePodUID
+}
+
+// PodLabelAllowlist returns the pod label allowlist to pass to DCGM Exporter, or nil to
+// pass none. With pod labels on and no allowlist in the spec or env, it returns ".*":
+// exporter 4.9 refuses to start without an allowlist, and an empty allowlist has always
+// meant every label. A pod labels or allowlist env var overrides the spec, as it does in
+// the exporter.
+func (e *DCGMExporterSpec) PodLabelAllowlist() []string {
+	if len(e.PodLabelAllowlistRegex) > 0 {
+		return e.PodLabelAllowlistRegex
+	}
+	podLabels := e.IsPodLabelsEnabled()
+	for _, env := range e.Env {
+		switch env.Name {
+		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX":
+			return nil
+		case "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS":
+			// The exporter parses its bool flags with strconv.ParseBool.
+			if enabled, err := strconv.ParseBool(env.Value); err == nil {
+				podLabels = enabled
+			}
+		}
+	}
+	if podLabels {
+		return []string{".*"}
+	}
+	return nil
 }
 
 // IsKubernetesPodMetadataEnabled returns true if any Kubernetes pod metadata

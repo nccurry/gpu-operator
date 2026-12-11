@@ -23,7 +23,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +46,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -53,6 +56,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -1978,6 +1982,226 @@ func TestDCGMExporter(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterPodReadAccess checks that the exporter gets Pod read access and a service
+// account token when exporterConfig turns on pod metadata. TestDCGMExporter covers the
+// typed fields and env vars.
+func TestDCGMExporterPodReadAccess(t *testing.T) {
+	tests := map[string]struct {
+		spec gpuv1.DCGMExporterSpec
+		want bool
+	}{
+		"exporterConfig pod labels": {
+			spec: gpuv1.DCGMExporterSpec{ExporterConfig: &apiextensionsv1.JSON{
+				Raw: []byte(`{"sources":{"kubernetes":{"pod_labels":{"enabled":true}}}}`),
+			}},
+			want: true,
+		},
+		"exporterConfig without pod metadata": {
+			spec: gpuv1.DCGMExporterSpec{ExporterConfig: &apiextensionsv1.JSON{
+				Raw: []byte(`{"sources":{"kubernetes":{"pod_uid":false}}}`),
+			}},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: test.spec}
+			spec.DCGMExporter.Repository, spec.DCGMExporter.Image, spec.DCGMExporter.Version = "nvcr.io/nvidia/k8s", "dcgm-exporter", "4.10.0"
+			require.Equal(t, test.want, isRBACEnabled("nvidia-dcgm-exporter-read-pods", spec))
+
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+			require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec,
+				ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+			require.Equal(t, test.want, ptr.Deref(ds.Spec.Template.Spec.AutomountServiceAccountToken, false))
+		})
+	}
+}
+
+// TestDCGMExporterGeneratedConfigMap checks that the ClusterPolicy writes and deletes the
+// generated exporter config only when it controls the ConfigMap, and that the written
+// config matches the hash that rolls the exporter Pods.
+func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
+	const namespace = "gpu-operator"
+	owner := &gpuv1.ClusterPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "nvidia.com/v1", Kind: "ClusterPolicy"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy", UID: "cluster-policy-uid"},
+	}
+	owned := []metav1.OwnerReference{{
+		APIVersion: "nvidia.com/v1", Kind: "ClusterPolicy", Name: owner.Name, UID: owner.UID, Controller: new(true),
+	}}
+	stale := map[string]string{dcgmexporter.ConfigFileName: "stale"}
+
+	tests := map[string]struct {
+		disabled       bool
+		version        string
+		hostNetwork    bool
+		exporterConfig string
+		webConfig      bool
+		args           []string
+		existing       *corev1.ConfigMap
+		wantErr        string
+		// want is the ConfigMap left afterwards: generated, unchanged or absent.
+		want string
+	}{
+		"4.9 refuses a web config": {
+			version:   "4.9.0",
+			webConfig: true,
+			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
+			want:      "absent",
+		},
+		"4.10 creates it": {
+			version: "4.10.0",
+			want:    "generated",
+		},
+		"4.10 on the host network": {
+			version:     "4.10.0",
+			hostNetwork: true,
+			want:        "generated",
+		},
+		"4.10 refuses a user ConfigMap": {
+			version:  "4.10.0",
+			existing: &corev1.ConfigMap{Data: stale},
+			wantErr:  "ConfigMap gpu-operator/nvidia-dcgm-exporter-generated-config already exists",
+			want:     "unchanged",
+		},
+		"4.10 refuses a listen arg": {
+			version: "4.10.0",
+			args:    []string{"--address=:9600"},
+			wantErr: `remove the dcgm-exporter arg "--address=:9600"`,
+			want:    "absent",
+		},
+		"4.10 updates an owned one only if its UID is unchanged": {
+			version:  "4.10.0",
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned, UID: "configmap-uid"}, Data: stale},
+			want:     "generated",
+		},
+		"4.9 deletes an owned one": {
+			version:  "4.9.0",
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			want:     "absent",
+		},
+		"4.9 with exporterConfig fails and keeps an owned one": {
+			version:        "4.9.0",
+			exporterConfig: `{"observability":{"logs":{"format":"json"}}}`,
+			existing:       &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			wantErr:        "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later",
+			want:           "unchanged",
+		},
+		"4.9 keeps a user ConfigMap": {
+			version:  "4.9.0",
+			existing: &corev1.ConfigMap{Data: stale},
+			want:     "unchanged",
+		},
+		"disabled deletes an owned one": {
+			disabled: true,
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			want:     "absent",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(s))
+			require.NoError(t, gpuv1.AddToScheme(s))
+			builder := fake.NewClientBuilder().WithScheme(s)
+			if test.existing != nil {
+				test.existing.Name = dcgmexporter.ConfigMapName
+				test.existing.Namespace = namespace
+				builder = builder.WithObjects(test.existing)
+			}
+			// The fake client ignores UIDs, so record the one that the API server would check.
+			var updatedUID types.UID
+			k8sClient := builder.WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					updatedUID = obj.GetUID()
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+
+			cp := owner.DeepCopy()
+			cp.Spec.DCGMExporter = gpuv1.DCGMExporterSpec{
+				Enabled:     new(!test.disabled),
+				Repository:  "nvcr.io/nvidia/k8s",
+				Image:       "dcgm-exporter",
+				Version:     test.version,
+				HostNetwork: &test.hostNetwork,
+				Args:        test.args,
+			}
+			if test.exporterConfig != "" {
+				cp.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
+			}
+			if test.webConfig {
+				cp.Spec.DCGMExporter.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
+			}
+			cp.Spec.Validator = gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"}
+			controller := &ClusterPolicyController{
+				ctx:               context.Background(),
+				client:            k8sClient,
+				logger:            ctrl.Log.WithName("test"),
+				singleton:         cp,
+				operatorNamespace: namespace,
+				runtime:           gpuv1.Containerd,
+			}
+			resources, _ := addResourcesControls(controller, filepath.Join("..", dcgmExporterAssetsPath))
+			controller.resources = []Resources{resources}
+			controller.stateNames = []string{"state-dcgm-exporter"}
+
+			_, err := ConfigMaps(*controller)
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			actual := &corev1.ConfigMap{}
+			err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: namespace, Name: dcgmexporter.ConfigMapName}, actual)
+			switch test.want {
+			case "absent":
+				require.True(t, apierrors.IsNotFound(err), "ConfigMap must be absent, got %v", err)
+				return
+			case "unchanged":
+				require.NoError(t, err)
+				require.Equal(t, stale, actual.Data)
+				require.Len(t, actual.OwnerReferences, len(test.existing.OwnerReferences))
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, metav1.IsControlledBy(actual, cp), "the ClusterPolicy must control the ConfigMap")
+			if test.existing != nil {
+				require.Equal(t, test.existing.UID, updatedUID)
+			}
+			if test.hostNetwork {
+				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health: 127.0.0.1:9401")
+			}
+
+			// The Pods would never roll to the written config if the hash came from a different one.
+			ds := resources.DaemonSet.DeepCopy()
+			require.NoError(t, TransformDCGMExporter(ds, &cp.Spec, *controller))
+			require.Equal(t, dcgmexporter.ConfigHash([]byte(actual.Data[dcgmexporter.ConfigFileName])),
+				ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
+		})
+	}
+}
+
+// TestDCGMExporterControlOrder checks that the ConfigMap step, which checks the exporter
+// settings, runs before the RBAC steps, so that a rejected edit does not first remove RBAC
+// that the running exporter Pods still use.
+func TestDCGMExporterControlOrder(t *testing.T) {
+	controller := &ClusterPolicyController{logger: ctrl.Log.WithName("test")}
+	_, controls := addResourcesControls(controller, filepath.Join("..", dcgmExporterAssetsPath))
+	position := func(control func(ClusterPolicyController) (gpuv1.State, error)) int {
+		return slices.IndexFunc(controls, func(c func(ClusterPolicyController) (gpuv1.State, error)) bool {
+			return reflect.ValueOf(c).Pointer() == reflect.ValueOf(control).Pointer()
+		})
+	}
+	configMaps := position(ConfigMaps)
+	require.NotEqual(t, -1, configMaps)
+	for _, rbac := range []func(ClusterPolicyController) (gpuv1.State, error){Role, RoleBinding, ClusterRole, ClusterRoleBinding} {
+		require.Less(t, configMaps, position(rbac))
+	}
+}
+
 func TestGetSanitizedKernelVersion(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -2041,6 +2265,11 @@ func TestServiceMonitor(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: ServiceMonitorCRDName},
 	}
 
+	scrapeBasicAuth := &promv1.BasicAuth{
+		Username: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "username"},
+		Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "password"},
+	}
+
 	tests := []struct {
 		description            string
 		stateName              string
@@ -2066,7 +2295,7 @@ func TestServiceMonitor(t *testing.T) {
 			clusterPolicySpec: gpuv1.ClusterPolicySpec{
 				DCGMExporter: gpuv1.DCGMExporterSpec{
 					Enabled:        new(true),
-					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{Enabled: new(true)},
+					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)}},
 				},
 			},
 			expectedState:          gpuv1.Ready,
@@ -2119,7 +2348,7 @@ func TestServiceMonitor(t *testing.T) {
 			clusterPolicySpec: gpuv1.ClusterPolicySpec{
 				DCGMExporter: gpuv1.DCGMExporterSpec{
 					Enabled:        new(true),
-					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{Enabled: new(false)},
+					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(false)}},
 				},
 			},
 			expectedState:          gpuv1.Disabled,
@@ -2205,18 +2434,20 @@ func TestServiceMonitor(t *testing.T) {
 				DCGMExporter: gpuv1.DCGMExporterSpec{
 					Enabled: new(true),
 					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{
-						Enabled:          new(true),
-						Interval:         promv1.Duration("15s"),
-						ScrapeTimeout:    promv1.Duration("10s"),
-						HonorLabels:      new(true),
-						AdditionalLabels: map[string]string{"a": "b"},
-						Relabelings:      []*promv1.RelabelConfig{{Action: "keep"}},
-						MetricRelabelings: []*promv1.RelabelConfig{{
-							Action:       "replace",
-							Regex:        "(.+)",
-							SourceLabels: []promv1.LabelName{"exported_namespace"},
-							TargetLabel:  "namespace",
-						}},
+						ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{
+							Enabled:          new(true),
+							Interval:         promv1.Duration("15s"),
+							ScrapeTimeout:    promv1.Duration("10s"),
+							HonorLabels:      new(true),
+							AdditionalLabels: map[string]string{"a": "b"},
+							Relabelings:      []*promv1.RelabelConfig{{Action: "keep"}},
+							MetricRelabelings: []*promv1.RelabelConfig{{
+								Action:       "replace",
+								Regex:        "(.+)",
+								SourceLabels: []promv1.LabelName{"exported_namespace"},
+								TargetLabel:  "namespace",
+							}},
+						},
 					},
 				},
 			},
@@ -2242,6 +2473,43 @@ func TestServiceMonitor(t *testing.T) {
 							SourceLabels: []promv1.LabelName{"exported_namespace"},
 							TargetLabel:  "namespace",
 						}},
+					}},
+				},
+			},
+		},
+		{
+			description: "dcgm-exporter SM with HTTPS scrape settings -> sets them on the endpoint",
+			stateName:   "state-dcgm-exporter",
+			k8sObjects:  []client.Object{serviceMonitorCRD},
+			clusterPolicySpec: gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Enabled: new(true),
+					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{
+						ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+						Scheme:               new(promv1.SchemeHTTPS),
+						TLSConfig:            &promv1.SafeTLSConfig{ServerName: new("dcgm-exporter")},
+						BasicAuth:            scrapeBasicAuth,
+					},
+				},
+			},
+			expectedState: gpuv1.Ready,
+			expectedServiceMonitor: &promv1.ServiceMonitor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-service-monitor",
+					Namespace: "test-namespace",
+				},
+				Spec: promv1.ServiceMonitorSpec{
+					NamespaceSelector: promv1.NamespaceSelector{MatchNames: []string{"test-namespace"}},
+					Endpoints: []promv1.Endpoint{{
+						Scheme: new(promv1.SchemeHTTPS),
+						HTTPConfigWithProxyAndTLSFiles: promv1.HTTPConfigWithProxyAndTLSFiles{
+							HTTPConfigWithTLSFiles: promv1.HTTPConfigWithTLSFiles{
+								TLSConfig: &promv1.TLSConfig{SafeTLSConfig: promv1.SafeTLSConfig{ServerName: new("dcgm-exporter")}},
+								HTTPConfigWithoutTLS: promv1.HTTPConfigWithoutTLS{
+									BasicAuth: scrapeBasicAuth,
+								},
+							},
+						},
 					}},
 				},
 			},

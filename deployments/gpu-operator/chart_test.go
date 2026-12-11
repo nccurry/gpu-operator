@@ -18,6 +18,7 @@ package gpuoperator
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -28,6 +29,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
+
+	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
@@ -46,23 +50,30 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
-// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
-func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+// helmTemplate renders the chart in the gpu-operator namespace and returns its YAML documents.
+// It reports DRA as served, which only the GPUCluster checks read.
+func helmTemplate(t *testing.T, values string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator", "--values", "-")
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+		"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
 	cmd.Stdin = strings.NewReader(values)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	require.NoError(t, err, stderr.String())
+	return strings.Split(string(out), "\n---\n")
+}
 
+// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
+func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+	t.Helper()
 	var deployment *appsv1.Deployment
 	var pdb *policyv1.PodDisruptionBudget
-	for doc := range strings.SplitSeq(string(out), "\n---\n") {
+	for _, doc := range helmTemplate(t, values) {
 		var meta metav1.PartialObjectMetadata
 		require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
 		if meta.Name != "gpu-operator" {
@@ -233,4 +244,173 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 			}
 		})
 	}
+}
+
+// TestDCGMExporterConfigSplit checks that dcgmExporter.config keeps name, create and data
+// for the custom CSV and passes every other key to the exporterConfig field.
+func TestDCGMExporterConfigSplit(t *testing.T) {
+	csvValues := "name: custom-metrics\n    create: true\n    data: DCGM_FI_DEV_GPU_TEMP, gauge, temperature"
+	overlayValues := "observability: {logs: {format: json}}"
+	csvConfig := map[string]any{"name": "custom-metrics"}
+	overlay := map[string]any{"observability": map[string]any{"logs": map[string]any{"format": "json"}}}
+
+	testCases := map[string]struct {
+		config            string
+		wantConfig        any
+		wantExporterYAML  any
+		wantCSVConfigMaps int
+	}{
+		"no config":    {},
+		"CSV only":     {config: csvValues, wantConfig: csvConfig, wantCSVConfigMaps: 1},
+		"overlay only": {config: overlayValues, wantExporterYAML: overlay},
+		"CSV and overlay": {
+			config:            csvValues + "\n    " + overlayValues,
+			wantConfig:        csvConfig,
+			wantExporterYAML:  overlay,
+			wantCSVConfigMaps: 1,
+		},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				if tc.config != "" {
+					values += "dcgmExporter:\n  config:\n    " + tc.config + "\n"
+				}
+
+				var exporter map[string]any
+				csvConfigMaps := 0
+				for _, doc := range helmTemplate(t, values) {
+					var object struct {
+						metav1.TypeMeta
+						Metadata metav1.ObjectMeta `json:"metadata"`
+						Spec     struct {
+							DCGMExporter map[string]any `json:"dcgmExporter"`
+						} `json:"spec"`
+						Data map[string]string `json:"data"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
+					switch {
+					case object.Kind == kind:
+						exporter = object.Spec.DCGMExporter
+					case object.Kind == "ConfigMap" && object.Data["dcgm-metrics.csv"] != "":
+						csvConfigMaps++
+					}
+				}
+				require.NotNil(t, exporter)
+				require.Equal(t, tc.wantConfig, exporter["config"])
+				require.Equal(t, tc.wantExporterYAML, exporter["exporterConfig"])
+				require.Equal(t, tc.wantCSVConfigMaps, csvConfigMaps)
+			})
+		}
+	}
+}
+
+// TestDCGMExporterWebConfig checks that dcgmExporter.webConfig reaches the CR only when a
+// Secret name is set, and that the chart asks for its key.
+func TestDCGMExporterWebConfig(t *testing.T) {
+	testCases := map[string]struct {
+		webConfig     string
+		wantWebConfig any
+	}{
+		"not set": {webConfig: "{name: \"\", key: \"\"}"},
+		"set": {
+			webConfig:     "{name: exporter-tls, key: web.yaml}",
+			wantWebConfig: map[string]any{"name": "exporter-tls", "key": "web.yaml"},
+		},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				values += "dcgmExporter: {webConfig: " + tc.webConfig + "}\n"
+
+				var exporter map[string]any
+				for _, doc := range helmTemplate(t, values) {
+					var object struct {
+						metav1.TypeMeta
+						Spec struct {
+							DCGMExporter map[string]any `json:"dcgmExporter"`
+						} `json:"spec"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
+					if object.Kind == kind {
+						exporter = object.Spec.DCGMExporter
+					}
+				}
+				require.NotNil(t, exporter)
+				require.Equal(t, tc.wantWebConfig, exporter["webConfig"])
+			})
+		}
+	}
+
+	t.Run("missing key", func(t *testing.T) {
+		if _, err := exec.LookPath("helm"); err != nil {
+			t.Skip("helm binary not found in PATH")
+		}
+		cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+		cmd.Stdin = strings.NewReader("dcgmExporter: {webConfig: {name: exporter-tls}}\n")
+		out, err := cmd.CombinedOutput()
+		require.Error(t, err)
+		require.Contains(t, string(out), "dcgmExporter.webConfig.key is required")
+	})
+}
+
+// TestDCGMExporterConfigDefaults checks that the commented Operator defaults under
+// dcgmExporter.config in values.yaml match the config that the Operator generates.
+func TestDCGMExporterConfigDefaults(t *testing.T) {
+	data, err := os.ReadFile("values.yaml")
+	require.NoError(t, err)
+	values := string(data)
+	defaults := commentedYAML(t, values, "# Operator defaults:", "# The Operator adds these sources")
+	sources := commentedYAML(t, values, "# The Operator adds these sources when the settings named are on:",
+		"# End of the Operator defaults.")
+
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{}, dcgmexporter.RenderOptions{})
+	require.NoError(t, err)
+	require.Equal(t, unmarshal(t, generated), defaults)
+
+	on := new(true)
+	generated, err = dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{
+		EnablePodLabels: on,
+		EnablePodUID:    on,
+		HPCJobMapping:   &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: on},
+	}, dcgmexporter.RenderOptions{HostEngine: "nvidia-dcgm:5555", DRA: true})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"sources": unmarshal(t, generated)["sources"]}, sources)
+}
+
+// commentedYAML parses the commented YAML lines between the lines that contain start and end.
+func commentedYAML(t *testing.T, text, start, end string) map[string]any {
+	t.Helper()
+	_, after, found := strings.Cut(text, start+"\n")
+	require.True(t, found, "values.yaml has no %q line", start)
+	block, _, found := strings.Cut(after, end)
+	require.True(t, found, "values.yaml has no %q line", end)
+	var lines []string
+	for line := range strings.SplitSeq(block, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		yamlLine, ok := strings.CutPrefix(line, "# ")
+		require.True(t, ok, "line %q is not commented YAML", line)
+		lines = append(lines, yamlLine)
+	}
+	return unmarshal(t, []byte(strings.Join(lines, "\n")))
+}
+
+func unmarshal(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &out))
+	return out
 }

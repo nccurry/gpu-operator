@@ -1,0 +1,162 @@
+/**
+# Copyright (c) NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+**/
+
+// Package dcgmexporter holds the DCGM Exporter settings shared by the ClusterPolicy and
+// GPUCluster controllers.
+package dcgmexporter
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+
+	"sigs.k8s.io/yaml"
+
+	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+)
+
+const (
+	// ConfigMapName is the ConfigMap that holds the generated exporter config.
+	ConfigMapName = "nvidia-dcgm-exporter-generated-config"
+	// ConfigFileName is the ConfigMap key and the file name in the container.
+	ConfigFileName = "dcgm-exporter.yaml"
+	// ConfigDirectory is where the generated config ConfigMap is mounted.
+	ConfigDirectory = "/etc/dcgm-exporter/operator/config"
+	// ConfigFilePath is the generated config file in the container.
+	ConfigFilePath = ConfigDirectory + "/" + ConfigFileName
+	// WebConfigDirectory is where the web config Secret is mounted.
+	WebConfigDirectory = "/etc/dcgm-exporter/operator/web-config"
+	// ConfigFileEnvName tells the exporter which config file to read.
+	ConfigFileEnvName = "DCGM_EXPORTER_CONFIG_FILE"
+	// ConfigHashAnnotation rolls the exporter Pods when the generated config changes,
+	// because exporter 4.10 reads the config file only at startup.
+	ConfigHashAnnotation = "nvidia.com/dcgm-exporter-config-hash"
+
+	// HealthPortName is the container port name the probes use.
+	HealthPortName = "health"
+	// HealthPort is the port of the exporter's health listener.
+	HealthPort = 9401
+
+	metricsPort = 9400
+)
+
+// RenderOptions are the exporter settings that come from outside the DCGMExporterSpec.
+type RenderOptions struct {
+	// HostEngine is the standalone DCGM address, or empty for the embedded host engine.
+	HostEngine string
+	// HostNetwork means the exporter runs on the node network.
+	HostNetwork bool
+	// DRA turns on device attribution through Kubernetes ResourceSlices.
+	DRA bool
+}
+
+// RenderConfig builds the version 2 exporter config from the typed CR settings and
+// merges the user's exporterConfig over it.
+func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, error) {
+	settings := Resolve(spec, options)
+
+	// The exporter treats an omitted enrichment switch as auto, so set all of them.
+	enrichment := map[string]any{
+		"kubernetes": "auto",
+		"container":  false,
+		"dra":        false,
+		"hpc_jobs":   false,
+	}
+	sources := map[string]any{}
+
+	if settings.HostEngine != "" {
+		sources["dcgm"] = map[string]any{"hostengine": settings.HostEngine}
+	}
+
+	if settings.PodUID || settings.PodLabels {
+		allow := settings.PodLabelAllowlist
+		// The exporter requires an allowlist even with only the pod UID on.
+		if len(allow) == 0 {
+			allow = []string{".*"}
+		}
+		sources["kubernetes"] = map[string]any{
+			"pod_uid":    settings.PodUID,
+			"pod_labels": map[string]any{"enabled": settings.PodLabels, "allow": allow},
+		}
+	}
+
+	if settings.DRA {
+		sources["dra"] = map[string]any{"mode": "kubernetes"}
+		enrichment["dra"] = "auto"
+	}
+
+	if settings.HPCJobMappingDir != "" {
+		sources["hpc_jobs"] = map[string]any{"mapping_dir": settings.HPCJobMappingDir}
+		enrichment["hpc_jobs"] = "auto"
+	}
+
+	metricsListen := fmt.Sprintf(":%d", metricsPort)
+	healthListen := fmt.Sprintf(":%d", HealthPort)
+	// On the node network, keep the health listener off the node's public addresses.
+	if options.HostNetwork {
+		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
+	}
+	server := map[string]any{"listen_health": healthListen}
+	if spec.WebConfig != nil {
+		// The web config file is only at this path when the Operator mounts the Secret.
+		server["web_config_file"] = WebConfigDirectory + "/" + spec.WebConfig.Key
+	}
+
+	exporterConfig, err := parseExporterConfig(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	config := map[string]any{
+		"version": 2,
+		"metrics": []any{map[string]any{
+			"name":       "default",
+			"file":       settings.Collectors,
+			"every":      "30s",
+			"enrichment": enrichment,
+		}},
+		"outputs": map[string]any{
+			"prometheus": map[string]any{
+				"type":   "prometheus",
+				"schema": "dcgm/v1",
+				"listen": metricsListen,
+			},
+		},
+		"server": server,
+	}
+	if len(sources) > 0 {
+		config["sources"] = sources
+	}
+
+	// The user's YAML can't change the managed keys, so set them back after the merge.
+	managed := managedYAML(config, spec)
+	mergeConfig(config, exporterConfig)
+	for _, key := range managed {
+		setPath(config, key.path, key.value)
+	}
+
+	data, err := yaml.Marshal(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal the dcgm-exporter config: %w", err)
+	}
+	return data, nil
+}
+
+// ConfigHash returns the value for ConfigHashAnnotation.
+func ConfigHash(config []byte) string {
+	sum := sha256.Sum256(config)
+	return hex.EncodeToString(sum[:])
+}

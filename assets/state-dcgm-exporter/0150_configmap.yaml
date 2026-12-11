@@ -1,0 +1,12 @@
+# This file sorts before the RBAC files so that the ConfigMap step, which checks the
+# exporter settings, fails before a bad edit changes the RBAC that running Pods use.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-dcgm-exporter-generated-config
+  namespace: "FILLED BY THE OPERATOR"
+  labels:
+    app: nvidia-dcgm-exporter
+    app.kubernetes.io/component: nvidia-dcgm-exporter
+# The Operator fills in the generated exporter config for exporter 4.10 and later.
+data: {}

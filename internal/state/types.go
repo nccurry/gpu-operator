@@ -17,6 +17,7 @@
 package state
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -97,21 +98,28 @@ type dcgmExporterRenderData struct {
 	// on vanilla Kubernetes.
 	OpenshiftVersion string
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
-	ResourceClaimAPIVersion      string
-	RemoteHostEngine             string
-	Collectors                   string
+	ResourceClaimAPIVersion string
+	// Env is the exporter container's env: the operator's variables with the user's
+	// spec.dcgmExporter.env merged in.
+	Env                          []corev1.EnvVar
 	HPCJobMappingDir             string
-	PodLabelAllowlistRegex       string
-	EnablePodLabels              bool
-	EnablePodUID                 bool
 	HostPID                      bool
 	HostNetwork                  bool
 	MetricsConfigName            string
+	MetricsConfigMountDirectory  string
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string
 	ServiceAnnotations           map[string]string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
+
+	// GeneratedConfig is the v2 exporter config. It is empty for exporters before 4.10,
+	// which take their settings from env vars.
+	GeneratedConfig     string
+	GeneratedConfigHash string
+	// WebConfigSecretName is the web config Secret to mount. It is set only with
+	// GeneratedConfig, because only the generated config points the exporter at it.
+	WebConfigSecretName string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It
