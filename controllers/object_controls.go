@@ -1822,7 +1822,8 @@ func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
 func dcgmExporterEnvEnablesPodMetadata(envs []gpuv1.EnvVar) bool {
 	for _, env := range envs {
 		if env.Name == DCGMExporterPodLabelsEnvName || env.Name == DCGMExporterPodUIDEnvName {
-			if strings.EqualFold(env.Value, "true") {
+			// Parse the value as the exporter does, so this agrees with EffectivePodLabelAllowlist.
+			if enabled, err := strconv.ParseBool(env.Value); err == nil && enabled {
 				return true
 			}
 		}

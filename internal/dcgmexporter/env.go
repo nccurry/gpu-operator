@@ -67,7 +67,7 @@ func Resolve(spec *gpuv1.DCGMExporterSpec, opts Options) Settings {
 		DRA:               opts.DRA,
 		PodLabels:         spec.IsPodLabelsEnabled(),
 		PodUID:            spec.IsPodUIDEnabled(),
-		PodLabelAllowlist: spec.PodLabelAllowlist(),
+		PodLabelAllowlist: spec.EffectivePodLabelAllowlist(),
 	}
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		s.Collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, CustomCollectorsKey)
