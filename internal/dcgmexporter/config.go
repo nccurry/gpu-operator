@@ -37,6 +37,8 @@ const (
 	ConfigDirectory = "/etc/dcgm-exporter/operator/config"
 	// ConfigFilePath is the generated config file in the container.
 	ConfigFilePath = ConfigDirectory + "/" + ConfigFileName
+	// WebConfigDirectory is where the web config Secret is mounted.
+	WebConfigDirectory = "/etc/dcgm-exporter/operator/web-config"
 	// ConfigFileEnvName tells the exporter which config file to read.
 	ConfigFileEnvName = "DCGM_EXPORTER_CONFIG_FILE"
 	// ConfigHashAnnotation rolls the exporter Pods when the generated config changes,
@@ -134,13 +136,18 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 		config["sources"] = sources
 	}
 
+	server := map[string]any{"listen_health": healthListen}
+	if spec.WebConfig != nil {
+		// The web config file is only at this path when the Operator mounts the Secret.
+		server["web_config_file"] = WebConfigDirectory + "/" + spec.WebConfig.Key
+	}
+
 	mergeConfig(config, exporterConfig)
-	// The Pod ports, probes and metrics Service depend on these values, and the Pod
-	// mounts the HPC job mapping directory from the typed setting, so the user's YAML
-	// can't change them.
+	// The Pod ports, probes, metrics Service and mounts depend on these values, so the
+	// user's YAML can't change them.
 	forced := map[string]any{
 		"version": 2,
-		"server":  map[string]any{"listen_health": healthListen},
+		"server":  server,
 		"outputs": map[string]any{"prometheus": map[string]any{"type": "prometheus", "listen": metricsListen}},
 	}
 	if settings.HPCJobMappingDir != "" {

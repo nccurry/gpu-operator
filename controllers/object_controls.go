@@ -1875,6 +1875,18 @@ func transformDCGMExporterConfigFile(obj *appsv1.DaemonSet, config *gpuv1.Cluste
 	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 		Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
 	})
+	if webConfig := config.DCGMExporter.WebConfig; webConfig != nil {
+		// Mount the whole Secret so the web config can name cert and key files from it.
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name: "web-config",
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: webConfig.Name,
+			}},
+		})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+			Name: "web-config", ReadOnly: true, MountPath: dcgmexporter.WebConfigDirectory,
+		})
+	}
 	// Set after the user's env vars so that this one wins.
 	setContainerEnv(container, dcgmexporter.ConfigFileEnvName, dcgmexporter.ConfigFilePath)
 
@@ -5024,7 +5036,19 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 		}
 
 		// Apply custom edits for DCGM Exporter
-		applyServiceMonitorCustomEdits(serviceMonitor, obj)
+		applyServiceMonitorCustomEdits(&serviceMonitor.ServiceMonitorConfig, obj)
+		if len(obj.Spec.Endpoints) > 0 {
+			endpoint := &obj.Spec.Endpoints[0]
+			if serviceMonitor.Scheme != nil {
+				endpoint.Scheme = serviceMonitor.Scheme
+			}
+			if serviceMonitor.TLSConfig != nil {
+				endpoint.TLSConfig = &promv1.TLSConfig{SafeTLSConfig: *serviceMonitor.TLSConfig}
+			}
+			if serviceMonitor.BasicAuth != nil {
+				endpoint.BasicAuth = serviceMonitor.BasicAuth
+			}
+		}
 	}
 
 	if n.stateNames[state] == "state-operator-metrics" {

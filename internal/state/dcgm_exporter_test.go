@@ -365,7 +365,7 @@ func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
 func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 	s := newTestDCGMExporterState(t, false) // ServiceMonitor CRD not served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)}},
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -377,10 +377,10 @@ func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	s := newTestDCGMExporterState(t, true) // ServiceMonitor CRD served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{
 			Enabled:  new(true),
 			Interval: "15s",
-		},
+		}},
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -391,23 +391,31 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-dra", sm.GetName())
 }
 
-func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
+func TestDCGMExporterServiceMonitorEndpoint(t *testing.T) {
 	s := newTestDCGMExporterState(t, true)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{
-			Enabled: new(true),
-			Relabelings: []*promv1.RelabelConfig{{
-				Action:       "replace",
-				Regex:        "(.*)",
-				SourceLabels: []promv1.LabelName{"__meta_kubernetes_pod_node_name"},
-				TargetLabel:  "instance",
-			}},
-			MetricRelabelings: []*promv1.RelabelConfig{{
-				Action:       "replace",
-				Regex:        "(.+)",
-				SourceLabels: []promv1.LabelName{"exported_namespace"},
-				TargetLabel:  "namespace",
-			}},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{
+			ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{
+				Enabled: new(true),
+				Relabelings: []*promv1.RelabelConfig{{
+					Action:       "replace",
+					Regex:        "(.*)",
+					SourceLabels: []promv1.LabelName{"__meta_kubernetes_pod_node_name"},
+					TargetLabel:  "instance",
+				}},
+				MetricRelabelings: []*promv1.RelabelConfig{{
+					Action:       "replace",
+					Regex:        "(.+)",
+					SourceLabels: []promv1.LabelName{"exported_namespace"},
+					TargetLabel:  "namespace",
+				}},
+			},
+			Scheme:    new(promv1.SchemeHTTPS),
+			TLSConfig: &promv1.SafeTLSConfig{ServerName: new("dcgm-exporter")},
+			BasicAuth: &promv1.BasicAuth{
+				Username: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "username"},
+				Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "password"},
+			},
 		},
 	})
 
@@ -431,6 +439,13 @@ func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
 	require.True(t, ok, "metricRelabelings must be rendered")
 	require.Len(t, metricRelabelings, 1)
 	assert.Equal(t, "namespace", metricRelabelings[0].(map[string]any)["targetLabel"])
+
+	// Compare as typed objects, because JSON keeps empty structs such as tlsConfig.ca.
+	var typed promv1.ServiceMonitor
+	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(sm.Object, &typed))
+	assert.Equal(t, cr.Spec.DCGMExporter.ServiceMonitor.Scheme, typed.Spec.Endpoints[0].Scheme)
+	assert.Equal(t, &promv1.TLSConfig{SafeTLSConfig: *cr.Spec.DCGMExporter.ServiceMonitor.TLSConfig}, typed.Spec.Endpoints[0].TLSConfig)
+	assert.Equal(t, cr.Spec.DCGMExporter.ServiceMonitor.BasicAuth, typed.Spec.Endpoints[0].BasicAuth)
 }
 
 func TestDCGMExporterServiceAnnotations(t *testing.T) {
@@ -516,12 +531,14 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 	tests := map[string]struct {
 		version     string
 		hostNetwork bool
+		webConfig   bool
 		wantLegacy  bool
 	}{
 		"4.9":                      {version: "4.9.0", wantLegacy: true},
 		"4.9 on the host network":  {version: "4.9.0", hostNetwork: true, wantLegacy: true},
 		"4.10":                     {version: "4.10.0"},
 		"4.10 on the host network": {version: "4.10.0", hostNetwork: true},
+		"4.10 with a web config":   {version: "4.10.0", webConfig: true},
 	}
 
 	for name, test := range tests {
@@ -541,6 +558,11 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 					{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
 				},
 			})
+			if test.webConfig {
+				cr.Spec.DCGMExporter.WebConfig = &nvidiav1.DCGMExporterWebConfig{
+					Name: "exporter-tls", Key: "web.yaml",
+				}
+			}
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
 
 			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -592,6 +614,18 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			require.Equal(t, string(expected), data)
 			require.Equal(t, dcgmexporter.ConfigHash(expected), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 
+			webConfigVolume := corev1.Volume{Name: "web-config", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: "exporter-tls"},
+			}}
+			webConfigMount := corev1.VolumeMount{Name: "web-config", ReadOnly: true, MountPath: dcgmexporter.WebConfigDirectory}
+			if test.webConfig {
+				require.Contains(t, ds.Spec.Template.Spec.Volumes, webConfigVolume)
+				require.Contains(t, container.VolumeMounts, webConfigMount)
+			} else {
+				require.NotContains(t, ds.Spec.Template.Spec.Volumes, webConfigVolume)
+				require.NotContains(t, container.VolumeMounts, webConfigMount)
+			}
+
 			require.Equal(t, []corev1.ContainerPort{
 				{Name: "metrics", ContainerPort: 9400},
 				{Name: "health", ContainerPort: 9401},
@@ -624,6 +658,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		owned          bool
 		existing       bool
 		hpc            bool
+		webConfig      bool
 		args           []string
 		env            []nvidiav1.EnvVar
 		wantErr        string
@@ -665,6 +700,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version: "4.9.0", exporterConfig: `{"observability":{"logs":{"format":"json"}}}`, existing: true, owned: true,
 			wantErr: "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later", want: "unchanged",
 		},
+		"4.9 refuses a web config": {
+			version: "4.9.0", webConfig: true, wantErr: "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later", want: "absent",
+		},
 		"disabled deletes an owned one": {disabled: true, existing: true, owned: true, want: "absent"},
 	}
 
@@ -678,6 +716,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			cr.UID = "gpu-cluster-uid"
 			if test.exporterConfig != "" {
 				cr.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
+			}
+			if test.webConfig {
+				cr.Spec.DCGMExporter.WebConfig = &nvidiav1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
 			}
 
 			scheme := runtime.NewScheme()

@@ -117,6 +117,9 @@ type dcgmExporterRenderData struct {
 	// which take their settings from env vars.
 	GeneratedConfig     string
 	GeneratedConfigHash string
+	// WebConfigSecretName is the web config Secret to mount. It is set only with
+	// GeneratedConfig, because only the generated config points the exporter at it.
+	WebConfigSecretName string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It

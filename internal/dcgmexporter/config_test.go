@@ -135,6 +135,19 @@ func TestRenderConfig(t *testing.T) {
 				config["outputs"].(map[string]any)["prometheus"].(map[string]any)["schema"] = "custom"
 			},
 		},
+		"web config": {
+			spec: gpuv1.DCGMExporterSpec{WebConfig: webConfig},
+			update: func(config map[string]any) {
+				config["server"] = map[string]any{"listen_health": ":9401", "web_config_file": "/etc/dcgm-exporter/operator/web-config/web.yaml"}
+			},
+		},
+		"exporter YAML can't move the web config file": {
+			spec:           gpuv1.DCGMExporterSpec{WebConfig: webConfig},
+			exporterConfig: `{server: {web_config_file: /tmp/web.yaml}}`,
+			update: func(config map[string]any) {
+				config["server"] = map[string]any{"listen_health": ":9401", "web_config_file": "/etc/dcgm-exporter/operator/web-config/web.yaml"}
+			},
+		},
 		"exporter YAML can't move the mounted HPC job mapping directory": {
 			spec:           gpuv1.DCGMExporterSpec{HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}},
 			exporterConfig: `{sources: {hpc_jobs: {mapping_dir: /other}}}`,
@@ -189,6 +202,7 @@ func TestRenderConfig(t *testing.T) {
 func TestExporterConfigChecks(t *testing.T) {
 	tests := map[string]struct {
 		exporterConfig  string
+		webConfig       *gpuv1.DCGMExporterWebConfig
 		wantErr         string
 		wantLegacyErr   bool
 		wantPodMetadata bool
@@ -213,6 +227,10 @@ func TestExporterConfigChecks(t *testing.T) {
 			exporterConfig: "{sources: {kubernetes: {pod_uid: false, pod_labels: {enabled: false}}}}",
 			wantLegacyErr:  true,
 		},
+		"web config": {
+			webConfig:     webConfig,
+			wantLegacyErr: true,
+		},
 		"not a mapping": {
 			exporterConfig: "[a, b]",
 			wantErr:        "failed to read spec.dcgmExporter.exporterConfig: json: cannot unmarshal array",
@@ -221,7 +239,7 @@ func TestExporterConfigChecks(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{ExporterConfig: exporterConfig(t, test.exporterConfig)}
+			spec := &gpuv1.DCGMExporterSpec{ExporterConfig: exporterConfig(t, test.exporterConfig), WebConfig: test.webConfig}
 
 			_, err := RenderConfig(spec, RenderOptions{})
 			legacyErr := CheckLegacyImageConfig(spec)
@@ -231,7 +249,11 @@ func TestExporterConfigChecks(t *testing.T) {
 				require.ErrorContains(t, legacyErr, test.wantErr)
 			case test.wantLegacyErr:
 				require.NoError(t, err)
-				require.EqualError(t, legacyErr, "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later; "+
+				field := "spec.dcgmExporter.exporterConfig"
+				if test.webConfig != nil {
+					field = "spec.dcgmExporter.webConfig"
+				}
+				require.EqualError(t, legacyErr, field+" needs DCGM Exporter 4.10 or later; "+
 					"remove it or use a newer exporter image")
 			default:
 				require.NoError(t, err)
@@ -240,6 +262,10 @@ func TestExporterConfigChecks(t *testing.T) {
 			require.Equal(t, test.wantPodMetadata, ExporterConfigEnablesPodMetadata(spec))
 		})
 	}
+}
+
+var webConfig = &gpuv1.DCGMExporterWebConfig{
+	Name: "exporter-tls", Key: "web.yaml",
 }
 
 func metric(config map[string]any) map[string]any {

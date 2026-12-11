@@ -343,10 +343,12 @@ dcgmExporter:
   version: 4.10.0
   imagePullPolicy: IfNotPresent
   # Env vars override the Operator's exporter settings, except the ones that the Service,
-  # probes and mounts depend on. The Operator drops DCGM_EXPORTER_LISTEN, and
-  # DCGM_HPC_JOB_MAPPING_DIR while hpcJobMapping is enabled. From 4.10 it refuses
+  # probes and mounts depend on. The Operator drops DCGM_EXPORTER_LISTEN;
+  # DCGM_HPC_JOB_MAPPING_DIR while hpcJobMapping is enabled; and from 4.10,
+  # DCGM_EXPORTER_WEB_CONFIG_FILE while webConfig is set. From 4.10 it refuses
   # DCGM_EXPORTER_CONFIG_FILE with an error. It also refuses the matching args: --address,
-  # --hpc-job-mapping-dir while hpcJobMapping is enabled, and from 4.10 --config-file.
+  # --hpc-job-mapping-dir while hpcJobMapping is enabled, and from 4.10 --config-file and,
+  # while webConfig is set, --web-config-file.
   env: []
   resources: {}
   hostPID: false
@@ -365,10 +367,17 @@ dcgmExporter:
   # podLabelAllowlistRegex:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
+  # Secret in the Operator namespace whose key holds the exporter web config, to serve
+  # metrics over HTTPS. Requires exporter 4.10 or later. Also set serviceMonitor.scheme: https
+  # and, for a certificate from a private CA, serviceMonitor.tlsConfig.
+  webConfig:
+    name: ""
+    key: ""
   service:
     # Annotations for the DCGM Exporter Service.
     annotations: {}
     internalTrafficPolicy: Cluster
+  # serviceMonitor also takes scheme, tlsConfig and basicAuth for scraping over HTTPS.
   serviceMonitor:
     enabled: true
     interval: 15s
@@ -414,9 +423,9 @@ dcgmExporter:
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
     # Every other key under "config" is DCGM Exporter YAML (exporter 4.10 or later).
     # The Operator merges it over the config it generates, but keeps its own version,
-    # health listener, Prometheus output type and listen address, and, when hpcJobMapping
-    # is enabled, its mapping directory. With an older exporter image the Operator reports
-    # an error and leaves the exporter unchanged.
+    # health listener, Prometheus output type and listen address, its mapping directory
+    # when hpcJobMapping is enabled, and its web config file when webConfig is set. With an
+    # older exporter image the Operator reports an error and leaves the exporter unchanged.
     # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by default;
     # a Pod that rejects the YAML keeps failing, Pods not yet replaced keep their loaded config
     # until they restart, and fixing or removing the YAML rolls the Pods again.

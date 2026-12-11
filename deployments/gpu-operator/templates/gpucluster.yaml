@@ -131,6 +131,11 @@ spec:
     {{- with include "gpu-operator.dcgm-exporter-config" . }}
     exporterConfig: {{- . | nindent 6 }}
     {{- end }}
+    {{- if and (.Values.dcgmExporter.webConfig) (.Values.dcgmExporter.webConfig.name) }}
+    webConfig:
+      name: {{ .Values.dcgmExporter.webConfig.name }}
+      key: {{ required "dcgmExporter.webConfig.key is required when dcgmExporter.webConfig.name is set" .Values.dcgmExporter.webConfig.key }}
+    {{- end }}
   hostPaths:
     driverInstallDir: {{ .Values.hostPaths.driverInstallDir }}
     {{- if .Values.hostPaths.kubeletRootDir }}
