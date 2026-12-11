@@ -321,17 +321,20 @@ func TestDCGMExporterUserEnvOverridesOperatorEnv(t *testing.T) {
 		"HPC directory while HPC job mapping is off": {
 			env: []nvidiav1.EnvVar{{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"}},
 			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
-				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"}},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
+			},
 		},
 		"variable set from a field reference": {
 			env: []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
 			want: []corev1.EnvVar{listen, kubernetes, collectors, dra,
-				{Name: "NODE_NAME", Value: "node-a"}},
+				{Name: "NODE_NAME", Value: "node-a"},
+			},
 		},
 		"new variable": {
 			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
 			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+			},
 		},
 		// The kubelet expands $(COUNTER_FILE) only if COUNTER_FILE comes earlier in the list.
 		"override refers to an earlier user variable": {
@@ -341,7 +344,8 @@ func TestDCGMExporterUserEnvOverridesOperatorEnv(t *testing.T) {
 			},
 			want: []corev1.EnvVar{listen, kubernetes, nodeName, dra,
 				{Name: "COUNTER_FILE", Value: "/x.csv"},
-				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"}},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"},
+			},
 		},
 		// Exporters from 4.10 get the listener from the generated config, and the config
 		// file setting stays last so nothing after it can replace it.
