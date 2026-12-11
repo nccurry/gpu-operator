@@ -96,7 +96,6 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 		enrichment["hpc_jobs"] = "auto"
 	}
 
-	metricsListen := fmt.Sprintf(":%d", metricsPort)
 	healthListen := fmt.Sprintf(":%d", HealthPort)
 	// On the node network, keep the health listener off the node's public addresses.
 	if settings.HostNetwork {
@@ -106,11 +105,6 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 	if spec.WebConfig != nil {
 		// The web config file is only at this path when the Operator mounts the Secret.
 		server["web_config_file"] = WebConfigDirectory + "/" + spec.WebConfig.Key
-	}
-
-	exporterConfig, err := parseExporterConfig(spec)
-	if err != nil {
-		return nil, err
 	}
 
 	config := map[string]any{
@@ -125,7 +119,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 			"prometheus": map[string]any{
 				"type":   "prometheus",
 				"schema": "dcgm/v1",
-				"listen": metricsListen,
+				"listen": fmt.Sprintf(":%d", metricsPort),
 			},
 		},
 		"server": server,
@@ -134,12 +128,17 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 		config["sources"] = sources
 	}
 
+	exporterConfig, err := parseExporterConfig(spec)
+	if err != nil {
+		return nil, err
+	}
 	// The user's YAML can't change the managed keys, so set them back after the merge.
-	managed := managedYAML(config, spec)
+	managed := managedValues(config, spec)
 	mergeConfig(config, exporterConfig)
 	for _, key := range managed {
 		setPath(config, key.path, key.value)
 	}
+	defaultPodLabelAllowlist(config)
 
 	data, err := yaml.Marshal(config)
 	if err != nil {

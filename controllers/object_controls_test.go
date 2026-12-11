@@ -2057,12 +2057,6 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		// kept (the Operator's, untouched) or absent.
 		want string
 	}{
-		"4.9 refuses a web config": {
-			version:   "4.9.0",
-			webConfig: true,
-			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
-			want:      "absent",
-		},
 		"4.10 creates it": {
 			version: "4.10.0",
 			want:    "generated",
@@ -2109,6 +2103,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			args:    []string{"--address=:9600"},
 			wantErr: `remove the dcgm-exporter arg "--address=:9600"`,
 			want:    "absent",
+		},
+		"4.9 refuses a web config": {
+			version:   "4.9.0",
+			webConfig: true,
+			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
+			want:      "absent",
 		},
 		"4.9 with exporterConfig fails and keeps an owned one": {
 			version:        "4.9.0",

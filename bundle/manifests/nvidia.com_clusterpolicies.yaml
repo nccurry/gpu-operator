@@ -604,12 +604,13 @@ spec:
                     type: array
                   exporterConfig:
                     description: |-
-                      Optional: DCGM Exporter YAML config that the Operator merges over the config it
-                      generates. The Operator keeps its own version, server.listen_health,
-                      outputs.prometheus type and listen, when hpcJobMapping is enabled,
-                      sources.hpc_jobs.mapping_dir, and, when webConfig is set,
-                      server.web_config_file. Requires DCGM Exporter 4.10 or later; with an
-                      older image the reconcile fails. Exporter env vars and args override it.
+                      Optional: DCGM Exporter config file settings, as an object, that the Operator merges
+                      over the config it generates. The Operator always keeps its own version,
+                      server.listen_health, outputs.prometheus.type and outputs.prometheus.listen.
+                      It also keeps sources.hpc_jobs.mapping_dir when hpcJobMapping is enabled, and
+                      server.web_config_file when webConfig is set.
+                      Requires DCGM Exporter 4.10 or later; with an older image the reconcile fails.
+                      Exporter env vars and args override these settings.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
                   hostNetwork:

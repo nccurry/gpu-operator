@@ -26,7 +26,6 @@ import (
 
 // The exporterConfig field holds the user's exporter YAML. The Operator merges it over
 // the config it generates and leaves everything else for the exporter to validate.
-
 const (
 	exporterConfigField = "spec.dcgmExporter.exporterConfig"
 	webConfigField      = "spec.dcgmExporter.webConfig"
@@ -50,7 +49,7 @@ func CheckLegacyImageConfig(spec *gpuv1.DCGMExporterSpec) error {
 // ExporterConfigEnablesPodMetadata reports whether exporterConfig turns on pod UID or pod
 // label enrichment, which needs read access to Pods.
 func ExporterConfigEnablesPodMetadata(spec *gpuv1.DCGMExporterSpec) bool {
-	// RenderConfig reports a parse error.
+	// Ignore a parse error here; RenderConfig returns it.
 	exporterConfig, _ := parseExporterConfig(spec)
 	podUID, _ := lookup(exporterConfig, "sources", "kubernetes", "pod_uid").(bool)
 	podLabels, _ := lookup(exporterConfig, "sources", "kubernetes", "pod_labels", "enabled").(bool)
@@ -78,8 +77,9 @@ func mergeConfig(config, overlay map[string]any) {
 	for key, value := range overlay {
 		switch value := value.(type) {
 		case nil:
-			// Helm upgrades and kubectl apply send null to delete a key, so an overlay
-			// rarely keeps one. Treat it as no change rather than writing null.
+			// A null means no change. Helm and kubectl apply use null to delete a key, so a
+			// null left in the stored object is a leftover, and writing it would erase the
+			// Operator's value.
 		case map[string]any:
 			target, ok := config[key].(map[string]any)
 			if !ok {
@@ -105,4 +105,27 @@ func lookup(config map[string]any, path ...string) any {
 		value = parent[key]
 	}
 	return value
+}
+
+// setPath sets the value at path, replacing anything on the way that isn't a map.
+func setPath(config map[string]any, path []string, value any) {
+	for _, key := range path[:len(path)-1] {
+		next, ok := config[key].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			config[key] = next
+		}
+		config = next
+	}
+	config[path[len(path)-1]] = value
+}
+
+// defaultPodLabelAllowlist sets the pod label allowlist to every label when the YAML turns
+// on pod UID or pod labels without one, because the exporter requires an allowlist.
+func defaultPodLabelAllowlist(config map[string]any) {
+	podUID, _ := lookup(config, "sources", "kubernetes", "pod_uid").(bool)
+	podLabels, _ := lookup(config, "sources", "kubernetes", "pod_labels", "enabled").(bool)
+	if (podUID || podLabels) && lookup(config, "sources", "kubernetes", "pod_labels", "allow") == nil {
+		setPath(config, []string{"sources", "kubernetes", "pod_labels", "allow"}, []string{".*"})
+	}
 }

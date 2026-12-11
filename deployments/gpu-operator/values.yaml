@@ -428,24 +428,35 @@ dcgmExporter:
       # Clocks
       # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
-    # Every other key under "config" is DCGM Exporter YAML (exporter 4.10 or later).
-    # The Operator merges it over the config it generates, but keeps its own version,
-    # health listener, Prometheus output type and listen address, its mapping directory
-    # when hpcJobMapping is enabled, and its web config file when webConfig is set. With an
-    # older exporter image the Operator reports an error and leaves the exporter unchanged.
-    # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by default;
-    # a Pod that rejects the YAML keeps failing, Pods not yet replaced keep their loaded config
-    # until they restart, and fixing or removing the YAML rolls the Pods again.
-    # Exporter env vars and args override this YAML.
-    # A DCGM host engine on the node's localhost also needs `hostNetwork: true`.
-    # Turning on pod UID or pod labels in this YAML grants the exporter Pod read access.
+    #
+    # DCGM Exporter YAML (exporter 4.10 or later)
+    # Every other key under "config" is DCGM Exporter YAML. The Operator merges it over the
+    # config it generates. It keeps its own values for these keys:
+    # - always: version, server.listen_health, outputs.prometheus.type and
+    #   outputs.prometheus.listen
+    # - while hpcJobMapping is enabled: sources.hpc_jobs.mapping_dir
+    # - while webConfig is set: server.web_config_file
+    # With an older exporter image the Operator reports an error and leaves the exporter
+    # unchanged. Exporter env vars and args override this YAML.
+    # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by
+    # default: a Pod whose exporter rejects the YAML keeps restarting, Pods not yet replaced
+    # keep their loaded config until they restart, and fixing or removing the YAML rolls the
+    # Pods again.
+    # If this YAML points sources.dcgm.hostengine at the node's localhost, also set
+    # `hostNetwork: true`.
+    # Turning on sources.kubernetes.pod_uid or pod_labels.enabled in this YAML lets the
+    # exporter Pod read Pods from the Kubernetes API. Without pod_labels.allow, every label
+    # is allowed.
+    # Example:
     # observability:
     #   logs:
     #     format: json
+    #
     # The Operator generates the config below with the default values and merges this YAML
     # over it. Maps merge by key, and a list replaces the whole list: to change one entry
     # in "metrics", copy all of it. Keys marked "managed" are set back to the Operator's
-    # value. Keys marked "from" change with the setting named.
+    # value. Keys marked "from X" follow setting X. This is a reference only; don't
+    # uncomment it.
     # Operator defaults:
     # version: 2  # managed
     # metrics:

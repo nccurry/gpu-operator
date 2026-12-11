@@ -28,7 +28,7 @@ import (
 // prefers env vars and args over its config file, so user env vars and args must not set it,
 // and on 4.10+ the user's YAML must not change its key in the generated config.
 type managedSetting struct {
-	// env is the setting's env var, or "" for a setting that only the YAML can set.
+	// env is the setting's env var, or "" when the setting exists only as a key in the generated config.
 	env string
 	// args are the exporter flags for the setting without dashes, short forms included.
 	args []string
@@ -64,7 +64,7 @@ var managedSettings = []managedSetting{
 		env:  ConfigFileEnvName,
 		args: []string{"config-file"},
 		reason: "the config file for DCGM Exporter 4.10 and later; " +
-			"set exporter settings in dcgmExporter.config instead",
+			"set exporter settings in spec.dcgmExporter.exporterConfig (Helm: dcgmExporter.config) instead",
 		refuseEnv: true,
 		appliesTo: func(_ *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy },
 	},
@@ -142,9 +142,9 @@ type managedValue struct {
 	value any
 }
 
-// managedYAML returns the managed keys that config sets, with their values. Call it before
+// managedValues returns the managed keys that config sets, with their values. Call it before
 // merging the user's YAML. It is used only on 4.10+, where the Operator generates the config.
-func managedYAML(config map[string]any, spec *gpuv1.DCGMExporterSpec) []managedValue {
+func managedValues(config map[string]any, spec *gpuv1.DCGMExporterSpec) []managedValue {
 	var values []managedValue
 	for _, s := range managedFor(spec, false) {
 		if s.yamlPath == nil {
@@ -155,17 +155,4 @@ func managedYAML(config map[string]any, spec *gpuv1.DCGMExporterSpec) []managedV
 		}
 	}
 	return values
-}
-
-// setPath sets the value at path, replacing anything on the way that isn't a map.
-func setPath(config map[string]any, path []string, value any) {
-	for _, key := range path[:len(path)-1] {
-		next, ok := config[key].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			config[key] = next
-		}
-		config = next
-	}
-	config[path[len(path)-1]] = value
 }

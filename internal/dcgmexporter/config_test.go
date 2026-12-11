@@ -156,6 +156,31 @@ func TestRenderConfig(t *testing.T) {
 				enrichment(config)["hpc_jobs"] = "auto"
 			},
 		},
+		"exporter YAML pod labels without an allowlist allow every label": {
+			exporterConfig: `{sources: {kubernetes: {pod_labels: {enabled: true}}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_labels": map[string]any{"enabled": true, "allow": []any{".*"}},
+				}}
+			},
+		},
+		"exporter YAML pod UID without an allowlist allows every label": {
+			exporterConfig: `{sources: {kubernetes: {pod_uid: true}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_uid":    true,
+					"pod_labels": map[string]any{"allow": []any{".*"}},
+				}}
+			},
+		},
+		"exporter YAML pod labels keep their allowlist": {
+			exporterConfig: `{sources: {kubernetes: {pod_labels: {enabled: true, allow: ["^app$"]}}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_labels": map[string]any{"enabled": true, "allow": []any{"^app$"}},
+				}}
+			},
+		},
 		"exporter YAML that replaces the Operator's maps": {
 			exporterConfig: `{server: ":9999", outputs: {prometheus: "off"}}`,
 			update: func(config map[string]any) {
@@ -197,6 +222,15 @@ func TestRenderConfig(t *testing.T) {
 			require.Equal(t, expected, actual)
 		})
 	}
+}
+
+// The table above compares parsed YAML, which turns numbers into floats, so check the
+// rendered text for a number that a float can't hold.
+func TestRenderConfigKeepsLargeNumbers(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{ExporterConfig: exporterConfig(t, `{observability: {trace_id: 12345678901234567891}}`)}
+	data, err := RenderConfig(spec, Options{})
+	require.NoError(t, err)
+	require.Contains(t, string(data), "trace_id: 12345678901234567891\n")
 }
 
 func TestExporterConfigChecks(t *testing.T) {
