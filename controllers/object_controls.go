@@ -52,6 +52,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
@@ -123,12 +124,6 @@ const (
 	DCGMExporterConfigMapDataEnvName = "DCGM_EXPORTER_CONFIGMAP_DATA"
 	// DCGMExporterUndefinedConfigMapData is the exporter default meaning no ConfigMap is read
 	DCGMExporterUndefinedConfigMapData = "none"
-	// DCGMExporterPodLabelsEnvName is the env name enabling pod labels on metrics
-	DCGMExporterPodLabelsEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
-	// DCGMExporterPodUIDEnvName is the env name enabling the pod UID label on metrics
-	DCGMExporterPodUIDEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
-	// DCGMExporterPodLabelAllowlistEnvName is the env name holding the exported pod label allowlist
-	DCGMExporterPodLabelAllowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
 	// GPUDirectRDMAEnabledEnvName indicates if GPU direct RDMA is enabled through GPU operator
 	GPUDirectRDMAEnabledEnvName = "GPU_DIRECT_RDMA_ENABLED"
 	// UseHostMOFEDEnvName indicates if MOFED driver is pre-installed on the host
@@ -148,7 +143,7 @@ const (
 	// GDRCopyEnabledEnvName is the envvar that enables injection of the GDRCopy device node with the device-plugin
 	GDRCopyEnabledEnvName = "GDRCOPY_ENABLED"
 	// ServiceMonitorCRDName is the name of the CRD defining the ServiceMonitor kind
-	ServiceMonitorCRDName = "servicemonitors.monitoring.coreos.com"
+	ServiceMonitorCRDName = consts.ServiceMonitorCRDName
 	// DefaultToolkitInstallDir is the default toolkit installation directory on the host
 	DefaultToolkitInstallDir = "/usr/local/nvidia"
 	// ToolkitInstallDirEnvName is the name of the toolkit container env for configuring where NVIDIA Container Toolkit is installed
@@ -1685,9 +1680,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Containers[0].Args = config.DCGMExporter.Args
 	}
 
-	// check if DCGM hostengine is enabled as a separate Pod and setup env accordingly
+	// Point the exporter at the standalone DCGM hostengine when the Operator runs one.
+	exporterOptions := dcgmexporter.Options{}
 	if config.DCGM.IsEnabled() {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName, fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort))
+		exporterOptions.RemoteHostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	} else {
 		// case for DCGM running on the host itself(DGX BaseOS)
 		remoteEngine := getContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName)
@@ -1712,16 +1708,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.HostPID = true
 	}
 
+	settings := dcgmexporter.Resolve(&config.DCGMExporter, exporterOptions)
+
 	// configure HPC job mapping if enabled
-	if config.DCGMExporter.IsHPCJobMappingEnabled() {
-		jobMappingDir := config.DCGMExporter.GetHPCJobMappingDirectory()
-		if jobMappingDir == "" {
-			jobMappingDir = gpuv1.DefaultDCGMJobMappingDir
-		}
-
-		// set environment variable for DCGM Exporter
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_HPC_JOB_MAPPING_DIR", jobMappingDir)
-
+	if jobMappingDir := settings.HPCJobMappingDir; jobMappingDir != "" {
 		// add volumeMount to main container
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
 		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, jobMappingVolMount)
@@ -1737,29 +1727,11 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, jobMappingVol)
 	}
 
-	// Inject pod-metadata enrichment env vars; RBAC is provisioned via the
-	// 0210/0310 assets and the SA token is mounted below.
-	if config.DCGMExporter.IsPodLabelsEnabled() {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodLabelsEnvName, "true")
-	}
-	if config.DCGMExporter.IsPodUIDEnabled() {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodUIDEnvName, "true")
-	}
-	if len(config.DCGMExporter.PodLabelAllowlistRegex) > 0 {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]),
-			DCGMExporterPodLabelAllowlistEnvName,
-			strings.Join(config.DCGMExporter.PodLabelAllowlistRegex, ","))
-	}
-
-	// Override the base asset's automountServiceAccountToken=false when the
-	// configuration reads from the Kubernetes API.
+	// Pod metadata enrichment reads from the Kubernetes API: RBAC is provisioned via the
+	// 0210/0310 assets, and this overrides the base asset's automountServiceAccountToken=false.
 	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
-
-	// Set when a custom metrics ConfigMap is mounted; the user env loop below uses it to
-	// rewrite the old CSV path.
-	customCollectorsPath := ""
 
 	// mount configmap for custom metrics if provided by user
 	if config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
@@ -1783,9 +1755,6 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 		metricsConfigVol := corev1.Volume{Name: "metrics-config", VolumeSource: metricsConfigVolumeSource}
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
-
-		customCollectorsPath = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", customCollectorsPath)
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -1800,15 +1769,9 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	for _, env := range config.DCGMExporter.Env {
-		value := env.Value
-		// Point a DCGM_EXPORTER_COLLECTORS that still names the old CSV path at the reloading mount.
-		if customCollectorsPath != "" && env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath {
-			value = customCollectorsPath
-			n.logger.V(consts.LogLevelDebug).Info("Rewriting DCGM_EXPORTER_COLLECTORS to the reloading custom metrics path", "from", env.Value, "to", value)
-		}
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, value)
-	}
+	// The asset sets no exporter env, so the Operator's and the user's variables are the whole list.
+	exporter := &obj.Spec.Template.Spec.Containers[0]
+	exporter.Env = settings.MergeUserEnv(settings.Env(), config.DCGMExporter.Env, n.logger)
 
 	return nil
 }
@@ -1834,10 +1797,8 @@ func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
 // on pod metadata enrichment.
 func dcgmExporterEnvEnablesPodMetadata(envs []gpuv1.EnvVar) bool {
 	for _, env := range envs {
-		if env.Name == DCGMExporterPodLabelsEnvName || env.Name == DCGMExporterPodUIDEnvName {
-			if strings.EqualFold(env.Value, "true") {
-				return true
-			}
+		if (env.Name == dcgmexporter.PodLabelsEnvName || env.Name == dcgmexporter.PodUIDEnvName) && dcgmexporter.EnvEnabled(env.Value) {
+			return true
 		}
 	}
 	return false
