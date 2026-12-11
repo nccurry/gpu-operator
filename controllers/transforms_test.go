@@ -1481,7 +1481,10 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 	tests := map[string]struct {
 		version     string
 		hostNetwork bool
+		hpc         bool
 		env         []gpuv1.EnvVar
+		args        []string
+		wantErr     string
 		wantLegacy  bool
 		wantEnv     map[string]string
 	}{
@@ -1509,17 +1512,57 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			hostNetwork: true,
 			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
 		},
-		"4.10 drops user env vars that override the generated config": {
-			version: "4.10.0",
+		"4.9 drops managed user env vars": {
+			version:    "4.9.0",
+			hpc:        true,
+			wantLegacy: true,
 			env: []gpuv1.EnvVar{
 				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
 				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
 				{Name: dcgmexporter.ConfigFileEnvName, Value: "/tmp/user.yaml"},
+			},
+			wantEnv: map[string]string{
+				"DCGM_EXPORTER_LISTEN":         ":9400",
+				"DCGM_EXPORTER_INTERVAL":       "10000",
+				"DCGM_HPC_JOB_MAPPING_DIR":     gpuv1.DefaultDCGMJobMappingDir,
+				dcgmexporter.ConfigFileEnvName: "/tmp/user.yaml",
+			},
+		},
+		"4.9 keeps the HPC directory while HPC job mapping is off": {
+			version:    "4.9.0",
+			wantLegacy: true,
+			env:        []gpuv1.EnvVar{{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"}},
+			args:       []string{"--hpc-job-mapping-dir", "/custom/hpc"},
+			wantEnv:    map[string]string{"DCGM_HPC_JOB_MAPPING_DIR": "/custom/hpc"},
+		},
+		"4.9 refuses a listen arg": {
+			version: "4.9.0", args: []string{"-a", ":9600"}, wantErr: `remove the dcgm-exporter arg "-a"`,
+		},
+		"4.9 refuses an HPC directory arg while HPC job mapping is on": {
+			version: "4.9.0", hpc: true, args: []string{"--hpc-job-mapping-dir=/custom/hpc"},
+			wantErr: `remove the dcgm-exporter arg "--hpc-job-mapping-dir=/custom/hpc"`,
+		},
+		"4.10 drops managed user env vars": {
+			version: "4.10.0",
+			hpc:     true,
+			env: []gpuv1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
 			},
 			wantEnv: map[string]string{
 				"DCGM_EXPORTER_INTERVAL":       "10000",
 				dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
 			},
+		},
+		"4.10 refuses a config file env var": {
+			version: "4.10.0",
+			env:     []gpuv1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/tmp/user.yaml"}},
+			wantErr: "remove the dcgm-exporter env var DCGM_EXPORTER_CONFIG_FILE",
+		},
+		"4.10 refuses a listen arg": {
+			version: "4.10.0", args: []string{"--address", ":9600"}, wantErr: `remove the dcgm-exporter arg "--address"`,
 		},
 	}
 
@@ -1528,16 +1571,23 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			spec := &gpuv1.ClusterPolicySpec{
 				DCGM: gpuv1.DCGMSpec{Enabled: new(true)},
 				DCGMExporter: gpuv1.DCGMExporterSpec{
-					Repository:  "nvcr.io/nvidia/k8s",
-					Image:       "dcgm-exporter",
-					Version:     test.version,
-					HostNetwork: &test.hostNetwork,
-					Env:         test.env,
+					Repository:    "nvcr.io/nvidia/k8s",
+					Image:         "dcgm-exporter",
+					Version:       test.version,
+					HostNetwork:   &test.hostNetwork,
+					Env:           test.env,
+					Args:          test.args,
+					HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
 				},
 				Validator: gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"},
 			}
 			ds := asset.DeepCopy()
-			require.NoError(t, TransformDCGMExporter(ds, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+			err := TransformDCGMExporter(ds, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
 
 			podSpec := ds.Spec.Template.Spec
 			container := podSpec.Containers[0]
@@ -1554,7 +1604,9 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				require.Equal(t, expected.LivenessProbe, container.LivenessProbe)
 				require.Equal(t, expected.ReadinessProbe, container.ReadinessProbe)
 				require.NotContains(t, ds.Spec.Template.Annotations, dcgmexporter.ConfigHashAnnotation)
-				require.Empty(t, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
+				if _, ok := test.wantEnv[dcgmexporter.ConfigFileEnvName]; !ok {
+					require.Empty(t, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
+				}
 				return
 			}
 

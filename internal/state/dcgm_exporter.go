@@ -104,13 +104,13 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 		} else if !versionKnown {
 			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
 		}
+		if err := dcgmexporter.CheckManaged(cr.Spec.DCGMExporter, legacy); err != nil {
+			return SyncStateNotReady, err
+		}
 	}
 
 	var configMapUID types.UID
 	if usesConfigFile {
-		if err := dcgmexporter.CheckArgs(cr.Spec.DCGMExporter.Args); err != nil {
-			return SyncStateNotReady, err
-		}
 		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)
 		if err != nil {
 			return SyncStateNotReady, err
@@ -184,7 +184,12 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
 	generatedConfig, generatedConfigHash := "", ""
 	env := settings.Env()
-	userEnv := spec.Env
+	userEnv, dropped := dcgmexporter.DropManagedEnv(spec, legacy)
+	if len(dropped) > 0 {
+		// Debug level: this repeats on every reconcile while the values stay in the CR.
+		log.FromContext(ctx).V(consts.LogLevelDebug).Info(
+			"Ignoring dcgm-exporter env vars that the Operator manages", "names", dropped)
+	}
 	if !legacy {
 		data, err := dcgmexporter.RenderConfig(spec, opts)
 		if err != nil {
@@ -194,16 +199,10 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 		// Env vars override the generated config file, so set only the node name.
 		env = []corev1.EnvVar{dcgmexporter.NodeNameEnv()}
-		var dropped []string
-		if userEnv, dropped = dcgmexporter.DropManagedEnv(userEnv); len(dropped) > 0 {
-			// Debug level: this repeats on every reconcile while the values stay in the CR.
-			log.FromContext(ctx).V(consts.LogLevelDebug).Info(
-				"Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
-		}
 	}
 	env = settings.MergeUserEnv(env, userEnv, log.FromContext(ctx))
 	if !legacy {
-		// DropManagedEnv removed any user config file setting, so this one is the only one.
+		// Sync refused any user config file setting, so this one is the only one.
 		env = append(env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath})
 	}
 
