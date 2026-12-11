@@ -203,7 +203,10 @@ type DCGMExporterServiceMonitorConfig struct {
 	// +kubebuilder:validation:Optional
 	TLSConfig *promv1.SafeTLSConfig `json:"tlsConfig,omitempty"`
 
-	// BasicAuth to use when scraping metrics
+	// BasicAuth to use when scraping metrics. Prometheus reads the referenced Secrets in the
+	// Operator namespace and sends the credentials to the scrape target, so grant edit access
+	// to this CR only to people who may read Secrets in that namespace. The same applies to
+	// the Secrets that tlsConfig references.
 	// +kubebuilder:validation:Optional
 	BasicAuth *promv1.BasicAuth `json:"basicAuth,omitempty"`
 }
@@ -1183,9 +1186,13 @@ type DCGMExporterMetricsConfig struct {
 
 // DCGMExporterWebConfig names the Secret key that holds the DCGM Exporter web config
 type DCGMExporterWebConfig struct {
-	// Name of the Secret in the Operator namespace
+	// Name of the Secret in the Operator namespace. The Operator mounts the whole Secret into
+	// the exporter Pods, so anyone who can edit this CR can expose any Secret in that namespace
+	// to them.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	Name string `json:"name"`
 
 	// Key in the Secret that holds the web config. The pattern is the Secret key format, so
@@ -1194,6 +1201,7 @@ type DCGMExporterWebConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
+	// +kubebuilder:validation:XValidation:rule="self != '.' && self != '..' && !self.startsWith('..')",message="key must not be '.', '..' or start with '..'"
 	Key string `json:"key"`
 }
 
