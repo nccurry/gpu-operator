@@ -371,8 +371,10 @@ dcgmExporter:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
   # Secret in the Operator namespace whose key holds the exporter web config, to serve
-  # metrics over HTTPS. Requires exporter 4.10 or later. Also set serviceMonitor.scheme: https
-  # and, for a certificate from a private CA, serviceMonitor.tlsConfig.
+  # metrics over HTTPS. Requires exporter 4.10 or later. The Operator mounts the whole Secret
+  # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there. Also set
+  # serviceMonitor.scheme: https and, for a certificate from a private CA,
+  # serviceMonitor.tlsConfig.
   webConfig:
     name: ""
     key: ""
@@ -380,7 +382,8 @@ dcgmExporter:
     # Annotations for the DCGM Exporter Service.
     annotations: {}
     internalTrafficPolicy: Cluster
-  # serviceMonitor also takes scheme, tlsConfig and basicAuth for scraping over HTTPS.
+  # serviceMonitor also takes scheme, tlsConfig and basicAuth, which are copied to the
+  # ServiceMonitor endpoint. Set scheme: https when webConfig is set.
   serviceMonitor:
     enabled: true
     interval: 15s
