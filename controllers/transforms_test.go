@@ -1483,6 +1483,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 		hostNetwork bool
 		hpc         bool
 		env         []gpuv1.EnvVar
+		webConfig   *gpuv1.DCGMExporterWebConfig
 		args        []string
 		wantErr     string
 		wantLegacy  bool
@@ -1511,6 +1512,23 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			version:     "4.10.0",
 			hostNetwork: true,
 			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
+		"4.10 mounts the web config Secret": {
+			version: "4.10.0",
+			webConfig: &gpuv1.DCGMExporterWebConfig{
+				Name: "exporter-tls", Key: "web.yaml",
+			},
+			env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"}},
+			wantEnv: map[string]string{
+				dcgmexporter.ConfigFileEnvName:  dcgmexporter.ConfigFilePath,
+				"DCGM_EXPORTER_WEB_CONFIG_FILE": "",
+			},
+		},
+		"4.10 refuses a web config file arg while webConfig is set": {
+			version:   "4.10.0",
+			webConfig: &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"},
+			args:      []string{"--web-config-file", "/custom-web.yaml"},
+			wantErr:   `remove the dcgm-exporter arg "--web-config-file"`,
 		},
 		"4.9 drops managed user env vars": {
 			version:    "4.9.0",
@@ -1577,6 +1595,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 					HostNetwork:   &test.hostNetwork,
 					Env:           test.env,
 					Args:          test.args,
+					WebConfig:     test.webConfig,
 					HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
 				},
 				Validator: gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"},
@@ -1629,6 +1648,17 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 				Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
 			})
+			webConfigVolume := corev1.Volume{Name: "web-config", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: "exporter-tls"},
+			}}
+			webConfigMount := corev1.VolumeMount{Name: "web-config", ReadOnly: true, MountPath: dcgmexporter.WebConfigDirectory}
+			if test.webConfig != nil {
+				require.Contains(t, podSpec.Volumes, webConfigVolume)
+				require.Contains(t, container.VolumeMounts, webConfigMount)
+			} else {
+				require.NotContains(t, podSpec.Volumes, webConfigVolume)
+				require.NotContains(t, container.VolumeMounts, webConfigMount)
+			}
 
 			require.Equal(t, []corev1.ContainerPort{
 				{Name: "metrics", ContainerPort: 9400},

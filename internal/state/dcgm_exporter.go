@@ -96,7 +96,12 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 		}
 		legacy, versionKnown := dcgmexporter.ImageMode(imagePath)
 		usesConfigFile = !legacy
-		if usesConfigFile && !versionKnown {
+		if legacy {
+			// Fail before any change, so a running exporter keeps its config.
+			if err := dcgmexporter.CheckLegacyImageConfig(cr.Spec.DCGMExporter); err != nil {
+				return SyncStateNotReady, err
+			}
+		} else if !versionKnown {
 			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
 		}
 		if err := dcgmexporter.CheckManaged(cr.Spec.DCGMExporter, legacy); err != nil {
@@ -177,7 +182,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
-	generatedConfig, generatedConfigHash := "", ""
+	generatedConfig, generatedConfigHash, webConfigSecretName := "", "", ""
 	env := settings.Env()
 	userEnv, dropped := dcgmexporter.DropManagedEnv(spec, legacy)
 	if len(dropped) > 0 {
@@ -191,6 +196,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 			return nil, err
 		}
 		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
+		if spec.WebConfig != nil {
+			webConfigSecretName = spec.WebConfig.Name
+		}
 
 		// Env vars override the generated config file, so set only the node name.
 		env = []corev1.EnvVar{dcgmexporter.NodeNameEnv()}
@@ -216,6 +224,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		GeneratedConfig:              generatedConfig,
 		GeneratedConfigHash:          generatedConfigHash,
+		WebConfigSecretName:          webConfigSecretName,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceAnnotations:           serviceAnnotations,

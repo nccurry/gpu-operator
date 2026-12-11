@@ -147,6 +147,11 @@ spec:
           readOnly: true
           mountPath: /etc/dcgm-exporter/operator/config
         {{- end }}
+        {{- if .WebConfigSecretName }}
+        - name: web-config
+          readOnly: true
+          mountPath: /etc/dcgm-exporter/operator/web-config
+        {{- end }}
         {{- if .MetricsConfigName }}
         - name: metrics-config
           readOnly: true
@@ -165,6 +170,11 @@ spec:
       - name: generated-config
         configMap:
           name: nvidia-dcgm-exporter-generated-config
+      {{- end }}
+      {{- if .WebConfigSecretName }}
+      - name: web-config
+        secret:
+          secretName: {{ .WebConfigSecretName }}
       {{- end }}
       {{- if .MetricsConfigName }}
       - name: metrics-config

@@ -1999,6 +1999,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		disabled    bool
 		version     string
 		hostNetwork bool
+		webConfig   bool
 		args        []string
 		existing    *corev1.ConfigMap
 		wantErr     string
@@ -2035,6 +2036,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version:  "4.9.0",
 			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
 			want:     "absent",
+		},
+		"4.9 refuses a web config": {
+			version:   "4.9.0",
+			webConfig: true,
+			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
+			want:      "absent",
 		},
 		"4.9 keeps a user ConfigMap": {
 			version:  "4.9.0",
@@ -2076,6 +2083,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				Version:     test.version,
 				HostNetwork: &test.hostNetwork,
 				Args:        test.args,
+			}
+			if test.webConfig {
+				cp.Spec.DCGMExporter.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
 			}
 			cp.Spec.Validator = gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"}
 			controller := &ClusterPolicyController{
@@ -2208,6 +2218,11 @@ func TestServiceMonitor(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: ServiceMonitorCRDName},
 	}
 
+	scrapeBasicAuth := &promv1.BasicAuth{
+		Username: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "username"},
+		Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "password"},
+	}
+
 	tests := []struct {
 		description            string
 		stateName              string
@@ -2233,7 +2248,7 @@ func TestServiceMonitor(t *testing.T) {
 			clusterPolicySpec: gpuv1.ClusterPolicySpec{
 				DCGMExporter: gpuv1.DCGMExporterSpec{
 					Enabled:        new(true),
-					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{Enabled: new(true)},
+					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)}},
 				},
 			},
 			expectedState:          gpuv1.Ready,
@@ -2286,7 +2301,7 @@ func TestServiceMonitor(t *testing.T) {
 			clusterPolicySpec: gpuv1.ClusterPolicySpec{
 				DCGMExporter: gpuv1.DCGMExporterSpec{
 					Enabled:        new(true),
-					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{Enabled: new(false)},
+					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(false)}},
 				},
 			},
 			expectedState:          gpuv1.Disabled,
@@ -2372,18 +2387,20 @@ func TestServiceMonitor(t *testing.T) {
 				DCGMExporter: gpuv1.DCGMExporterSpec{
 					Enabled: new(true),
 					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{
-						Enabled:          new(true),
-						Interval:         promv1.Duration("15s"),
-						ScrapeTimeout:    promv1.Duration("10s"),
-						HonorLabels:      new(true),
-						AdditionalLabels: map[string]string{"a": "b"},
-						Relabelings:      []*promv1.RelabelConfig{{Action: "keep"}},
-						MetricRelabelings: []*promv1.RelabelConfig{{
-							Action:       "replace",
-							Regex:        "(.+)",
-							SourceLabels: []promv1.LabelName{"exported_namespace"},
-							TargetLabel:  "namespace",
-						}},
+						ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{
+							Enabled:          new(true),
+							Interval:         promv1.Duration("15s"),
+							ScrapeTimeout:    promv1.Duration("10s"),
+							HonorLabels:      new(true),
+							AdditionalLabels: map[string]string{"a": "b"},
+							Relabelings:      []*promv1.RelabelConfig{{Action: "keep"}},
+							MetricRelabelings: []*promv1.RelabelConfig{{
+								Action:       "replace",
+								Regex:        "(.+)",
+								SourceLabels: []promv1.LabelName{"exported_namespace"},
+								TargetLabel:  "namespace",
+							}},
+						},
 					},
 				},
 			},
@@ -2409,6 +2426,43 @@ func TestServiceMonitor(t *testing.T) {
 							SourceLabels: []promv1.LabelName{"exported_namespace"},
 							TargetLabel:  "namespace",
 						}},
+					}},
+				},
+			},
+		},
+		{
+			description: "dcgm-exporter SM with HTTPS scrape settings -> sets them on the endpoint",
+			stateName:   "state-dcgm-exporter",
+			k8sObjects:  []client.Object{serviceMonitorCRD},
+			clusterPolicySpec: gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Enabled: new(true),
+					ServiceMonitor: &gpuv1.DCGMExporterServiceMonitorConfig{
+						ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+						Scheme:               new(promv1.SchemeHTTPS),
+						TLSConfig:            &promv1.SafeTLSConfig{ServerName: new("dcgm-exporter")},
+						BasicAuth:            scrapeBasicAuth,
+					},
+				},
+			},
+			expectedState: gpuv1.Ready,
+			expectedServiceMonitor: &promv1.ServiceMonitor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-service-monitor",
+					Namespace: "test-namespace",
+				},
+				Spec: promv1.ServiceMonitorSpec{
+					NamespaceSelector: promv1.NamespaceSelector{MatchNames: []string{"test-namespace"}},
+					Endpoints: []promv1.Endpoint{{
+						Scheme: new(promv1.SchemeHTTPS),
+						HTTPConfigWithProxyAndTLSFiles: promv1.HTTPConfigWithProxyAndTLSFiles{
+							HTTPConfigWithTLSFiles: promv1.HTTPConfigWithTLSFiles{
+								TLSConfig: &promv1.TLSConfig{SafeTLSConfig: promv1.SafeTLSConfig{ServerName: new("dcgm-exporter")}},
+								HTTPConfigWithoutTLS: promv1.HTTPConfigWithoutTLS{
+									BasicAuth: scrapeBasicAuth,
+								},
+							},
+						},
 					}},
 				},
 			},
