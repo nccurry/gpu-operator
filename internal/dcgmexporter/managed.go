@@ -25,8 +25,10 @@ import (
 )
 
 // managedSetting is an exporter setting that other Operator objects depend on. The exporter
-// prefers env vars and args over its config file, so user env vars and args must not set it.
+// prefers env vars and args over its config file, so user env vars and args must not set it,
+// and on 4.10+ the user's YAML must not change its key in the generated config.
 type managedSetting struct {
+	// env is the setting's env var, or "" for a setting that only the YAML can set.
 	env string
 	// args are the exporter flags for the setting without dashes, short forms included.
 	args []string
@@ -35,17 +37,28 @@ type managedSetting struct {
 	// refuseEnv refuses the env var instead of dropping it, because it replaces the whole
 	// generated config rather than one setting in it.
 	refuseEnv bool
-	managed   func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool
+	// yamlPath is the setting's key in the generated version 2 config, if it has one.
+	yamlPath []string
+	managed  func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool
 }
 
-// managedSettings is the one list of the settings that user env vars and args can't change.
+func always(*gpuv1.DCGMExporterSpec, bool) bool { return true }
+
+// managedSettings is the one list of the settings that user env vars, args and YAML can't
+// change.
 var managedSettings = []managedSetting{
 	{
-		env:     "DCGM_EXPORTER_LISTEN",
-		args:    []string{"address", "a"},
-		reason:  "the metrics listen address, which the Service and probes use",
-		managed: func(*gpuv1.DCGMExporterSpec, bool) bool { return true },
+		env:      "DCGM_EXPORTER_LISTEN",
+		args:     []string{"address", "a"},
+		reason:   "the metrics listen address, which the Service and probes use",
+		yamlPath: []string{"outputs", "prometheus", "listen"},
+		managed:  always,
 	},
+	// The probes use the health listener, and the Operator renders the config for version 2
+	// with a Prometheus output. These have no env var or flag.
+	{yamlPath: []string{"server", "listen_health"}, managed: always},
+	{yamlPath: []string{"version"}, managed: always},
+	{yamlPath: []string{"outputs", "prometheus", "type"}, managed: always},
 	{
 		env:  ConfigFileEnvName,
 		args: []string{"config-file"},
@@ -55,16 +68,18 @@ var managedSettings = []managedSetting{
 		managed:   func(_ *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy },
 	},
 	{
-		env:     "DCGM_HPC_JOB_MAPPING_DIR",
-		args:    []string{"hpc-job-mapping-dir"},
-		reason:  "the HPC job mapping directory, which it mounts, while hpcJobMapping is enabled; set hpcJobMapping.directory instead",
-		managed: func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
+		env:      "DCGM_HPC_JOB_MAPPING_DIR",
+		args:     []string{"hpc-job-mapping-dir"},
+		reason:   "the HPC job mapping directory, which it mounts, while hpcJobMapping is enabled; set hpcJobMapping.directory instead",
+		yamlPath: []string{"sources", "hpc_jobs", "mapping_dir"},
+		managed:  func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
 	},
 	{
-		env:     "DCGM_EXPORTER_WEB_CONFIG_FILE",
-		args:    []string{"web-config-file"},
-		reason:  "the web config file from webConfig for DCGM Exporter 4.10 and later",
-		managed: func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
+		env:      "DCGM_EXPORTER_WEB_CONFIG_FILE",
+		args:     []string{"web-config-file"},
+		reason:   "the web config file from webConfig for DCGM Exporter 4.10 and later",
+		yamlPath: []string{"server", "web_config_file"},
+		managed:  func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
 	},
 }
 
@@ -84,7 +99,7 @@ func managedFor(spec *gpuv1.DCGMExporterSpec, legacy bool) []managedSetting {
 func DropManagedEnv(spec *gpuv1.DCGMExporterSpec, legacy bool) (kept []gpuv1.EnvVar, dropped []string) {
 	managed := managedFor(spec, legacy)
 	for _, e := range spec.Env {
-		if slices.ContainsFunc(managed, func(s managedSetting) bool { return s.env == e.Name }) {
+		if slices.ContainsFunc(managed, func(s managedSetting) bool { return s.env != "" && s.env == e.Name }) {
 			dropped = append(dropped, e.Name)
 			continue
 		}
@@ -117,4 +132,38 @@ func CheckManaged(spec *gpuv1.DCGMExporterSpec, legacy bool) error {
 		}
 	}
 	return nil
+}
+
+// managedValue is a managed key of the generated config and the Operator's value for it.
+type managedValue struct {
+	path  []string
+	value any
+}
+
+// managedYAML returns the managed keys that config sets, with their values. Call it before
+// merging the user's YAML. It is used only on 4.10+, where the Operator generates the config.
+func managedYAML(config map[string]any, spec *gpuv1.DCGMExporterSpec) []managedValue {
+	var values []managedValue
+	for _, s := range managedFor(spec, false) {
+		if s.yamlPath == nil {
+			continue
+		}
+		if value := lookup(config, s.yamlPath...); value != nil {
+			values = append(values, managedValue{path: s.yamlPath, value: value})
+		}
+	}
+	return values
+}
+
+// setPath sets the value at path, replacing anything on the way that isn't a map.
+func setPath(config map[string]any, path []string, value any) {
+	for _, key := range path[:len(path)-1] {
+		next, ok := config[key].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			config[key] = next
+		}
+		config = next
+	}
+	config[path[len(path)-1]] = value
 }

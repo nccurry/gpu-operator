@@ -109,6 +109,11 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 	if options.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
+	server := map[string]any{"listen_health": healthListen}
+	if spec.WebConfig != nil {
+		// The web config file is only at this path when the Operator mounts the Secret.
+		server["web_config_file"] = WebConfigDirectory + "/" + spec.WebConfig.Key
+	}
 
 	exporterConfig, err := parseExporterConfig(spec)
 	if err != nil {
@@ -130,30 +135,18 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 				"listen": metricsListen,
 			},
 		},
-		"server": map[string]any{"listen_health": healthListen},
+		"server": server,
 	}
 	if len(sources) > 0 {
 		config["sources"] = sources
 	}
 
-	server := map[string]any{"listen_health": healthListen}
-	if spec.WebConfig != nil {
-		// The web config file is only at this path when the Operator mounts the Secret.
-		server["web_config_file"] = WebConfigDirectory + "/" + spec.WebConfig.Key
-	}
-
+	// The user's YAML can't change the managed keys, so set them back after the merge.
+	managed := managedYAML(config, spec)
 	mergeConfig(config, exporterConfig)
-	// The Pod ports, probes, metrics Service and mounts depend on these values, so the
-	// user's YAML can't change them.
-	forced := map[string]any{
-		"version": 2,
-		"server":  server,
-		"outputs": map[string]any{"prometheus": map[string]any{"type": "prometheus", "listen": metricsListen}},
+	for _, key := range managed {
+		setPath(config, key.path, key.value)
 	}
-	if settings.HPCJobMappingDir != "" {
-		forced["sources"] = map[string]any{"hpc_jobs": map[string]any{"mapping_dir": settings.HPCJobMappingDir}}
-	}
-	mergeConfig(config, forced)
 
 	data, err := yaml.Marshal(config)
 	if err != nil {
