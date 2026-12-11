@@ -149,7 +149,3 @@ func metric(config map[string]any) map[string]any {
 func enrichment(config map[string]any) map[string]any {
 	return metric(config)["enrichment"].(map[string]any)
 }
-
-var webConfig = &gpuv1.DCGMExporterWebConfig{
-	Name: "exporter-tls", Key: "web.yaml",
-}
