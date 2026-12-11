@@ -607,7 +607,11 @@ spec:
                         description: AdditionalLabels to add to ServiceMonitor instance
                         type: object
                       basicAuth:
-                        description: BasicAuth to use when scraping metrics
+                        description: |-
+                          BasicAuth to use when scraping metrics. Prometheus reads the referenced Secrets in the
+                          Operator namespace and sends the credentials to the scrape target, so grant edit access
+                          to this CR only to people who may read Secrets in that namespace. The same applies to
+                          the Secrets that tlsConfig references.
                         properties:
                           password:
                             description: |-
@@ -1063,9 +1067,17 @@ spec:
                         minLength: 1
                         pattern: ^[-._a-zA-Z0-9]+$
                         type: string
+                        x-kubernetes-validations:
+                        - message: key must not be '.', '..' or start with '..'
+                          rule: self != '.' && self != '..' && !self.startsWith('..')
                       name:
-                        description: Name of the Secret in the Operator namespace
+                        description: |-
+                          Name of the Secret in the Operator namespace. The Operator mounts the whole Secret into
+                          the exporter Pods, so anyone who can edit this CR can expose any Secret in that namespace
+                          to them.
+                        maxLength: 253
                         minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                     required:
                     - key
