@@ -26,7 +26,10 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-var hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+var (
+	hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+	webConfig  = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
+)
 
 func TestDropManagedEnv(t *testing.T) {
 	env := []gpuv1.EnvVar{
@@ -36,7 +39,6 @@ func TestDropManagedEnv(t *testing.T) {
 		{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
 		{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"},
 	}
-	webConfig := &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
 	tests := map[string]struct {
 		legacy      bool
 		hpc         *gpuv1.DCGMExporterHPCJobMappingConfig
@@ -68,7 +70,7 @@ func TestDropManagedEnv(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc, WebConfig: test.webConfig}
-			kept, dropped := DropManagedEnv(spec, test.legacy)
+			kept, dropped := dropManagedEnv(spec, test.legacy)
 			require.Equal(t, test.wantDropped, dropped)
 			for _, e := range env {
 				require.Equal(t, !slices.Contains(test.wantDropped, e.Name), slices.Contains(names(kept), e.Name), e.Name)
@@ -138,7 +140,7 @@ func TestCheckManaged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: test.args, Env: test.env, HPCJobMapping: test.hpc}
 			if test.webConfig {
-				spec.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}
+				spec.WebConfig = webConfig
 			}
 			err := CheckManaged(spec, test.legacy)
 			if test.wantErr == "" {
@@ -162,7 +164,7 @@ func names(env []gpuv1.EnvVar) []string {
 // Operator's value comes back.
 func TestManagedYAMLKeys(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{HPCJobMapping: hpcEnabled, WebConfig: &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}}
-	data, err := RenderConfig(spec, RenderOptions{})
+	data, err := RenderConfig(spec, Options{})
 	require.NoError(t, err)
 	var want map[string]any
 	require.NoError(t, yaml.Unmarshal(data, &want))
@@ -182,7 +184,7 @@ func TestManagedYAMLKeys(t *testing.T) {
 	require.NoError(t, err)
 	spec.ExporterConfig = exporterConfig(t, string(userYAML))
 
-	data, err = RenderConfig(spec, RenderOptions{})
+	data, err = RenderConfig(spec, Options{})
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, yaml.Unmarshal(data, &got))

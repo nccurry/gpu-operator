@@ -249,7 +249,7 @@ driver: {nvidiaDriverCRD: {enabled: true}}
 // TestDCGMExporterConfigSplit checks that dcgmExporter.config keeps name, create and data
 // for the custom CSV and passes every other key to the exporterConfig field.
 func TestDCGMExporterConfigSplit(t *testing.T) {
-	csvValues := "name: custom-metrics\n    create: true\n    data: DCGM_FI_DEV_GPU_TEMP, gauge, temperature"
+	csvValues := `name: custom-metrics, create: true, data: "DCGM_FI_DEV_GPU_TEMP, gauge, temperature"`
 	overlayValues := "observability: {logs: {format: json}}"
 	csvConfig := map[string]any{"name": "custom-metrics"}
 	overlay := map[string]any{"observability": map[string]any{"logs": map[string]any{"format": "json"}}}
@@ -264,7 +264,7 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 		"CSV only":     {config: csvValues, wantConfig: csvConfig, wantCSVConfigMaps: 1},
 		"overlay only": {config: overlayValues, wantExporterYAML: overlay},
 		"CSV and overlay": {
-			config:            csvValues + "\n    " + overlayValues,
+			config:            csvValues + ", " + overlayValues,
 			wantConfig:        csvConfig,
 			wantExporterYAML:  overlay,
 			wantCSVConfigMaps: 1,
@@ -279,7 +279,7 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
 				}
 				if tc.config != "" {
-					values += "dcgmExporter:\n  config:\n    " + tc.config + "\n"
+					values += "dcgmExporter: {config: {" + tc.config + "}}\n"
 				}
 
 				var exporter map[string]any
@@ -374,7 +374,7 @@ func TestDCGMExporterConfigDefaults(t *testing.T) {
 	sources := commentedYAML(t, values, "# The Operator adds these sources when the settings named are on:",
 		"# End of the Operator defaults.")
 
-	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{}, dcgmexporter.RenderOptions{})
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{}, dcgmexporter.Options{})
 	require.NoError(t, err)
 	require.Equal(t, unmarshal(t, generated), defaults)
 
@@ -383,7 +383,7 @@ func TestDCGMExporterConfigDefaults(t *testing.T) {
 		EnablePodLabels: on,
 		EnablePodUID:    on,
 		HPCJobMapping:   &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: on},
-	}, dcgmexporter.RenderOptions{HostEngine: "nvidia-dcgm:5555", DRA: true})
+	}, dcgmexporter.Options{RemoteHostEngine: "nvidia-dcgm:5555", EnableDRA: true})
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"sources": unmarshal(t, generated)["sources"]}, sources)
 }

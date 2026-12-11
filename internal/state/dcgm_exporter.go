@@ -22,14 +22,12 @@ import (
 	"maps"
 	"path/filepath"
 
-	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -49,16 +47,15 @@ const (
 
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterServiceMonitorName    = "nvidia-dcgm-exporter-dra"
-	serviceMonitorCRDName             = "servicemonitors.monitoring.coreos.com"
 )
 
 var serviceMonitorGVK = schema.GroupVersionKind{
 	Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor",
 }
 
-// dcgmExporterState adds cleanup and ownership checks to configurableState, which only
-// creates and updates the objects it renders and so never removes one that stops being
-// rendered. The generated config ConfigMap name may also belong to a user.
+// dcgmExporterState deletes the exporter ServiceMonitor that this GPUCluster owns once
+// spec.dcgmExporter.serviceMonitor turns it off. configurableState only creates and updates
+// the objects it renders, so it never removes one that stops being rendered.
 type dcgmExporterState struct {
 	*configurableState
 }
@@ -90,68 +87,14 @@ func NewStateDCGMExporter(
 	}}, nil
 }
 
-// Sync refuses to overwrite a generated config ConfigMap that this GPUCluster does not
-// control, and deletes an owned one that is no longer needed. It runs these checks before
-// it changes any object, and syncs the objects itself instead of calling
-// configurableState.Sync so that the update can require the checked ConfigMap UID. After
-// the exporter is applied, it removes an owned ServiceMonitor that is no longer enabled.
+// Sync applies the rendered exporter objects, then deletes the ServiceMonitor this
+// GPUCluster owns if the spec no longer enables it.
 func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
-	cr, ok := customResource.(*nvidiav1alpha1.GPUCluster)
-	if !ok {
-		return SyncStateError, fmt.Errorf("GPUCluster CR not provided as input to Sync()")
-	}
-
-	usesConfigFile := false
-	if s.isEnabled(cr) {
-		imagePath, err := s.imagePath(cr)
-		if err != nil {
-			return SyncStateNotReady, err
-		}
-		legacy, versionKnown := dcgmexporter.ImageMode(imagePath)
-		usesConfigFile = !legacy
-		if legacy {
-			// Fail before any change, so a running exporter keeps its config.
-			if err := dcgmexporter.CheckLegacyImageConfig(cr.Spec.DCGMExporter); err != nil {
-				return SyncStateNotReady, err
-			}
-		} else if !versionKnown {
-			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
-		}
-		if err := dcgmexporter.CheckManaged(cr.Spec.DCGMExporter, legacy); err != nil {
-			return SyncStateNotReady, err
-		}
-	}
-
-	var configMapUID types.UID
-	if usesConfigFile {
-		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)
-		if err != nil {
-			return SyncStateNotReady, err
-		}
-		configMapUID = uid
-	} else if err := dcgmexporter.DeleteOwnedConfigMap(ctx, s.client, s.namespace, cr); err != nil {
-		return SyncStateNotReady, fmt.Errorf("failed to delete the generated dcgm-exporter config: %w", err)
-	}
-
-	objs, err := s.getManifestObjects(ctx, cr, infoCatalog)
-	if err != nil {
-		return SyncStateNotReady, fmt.Errorf("failed to create k8s objects from manifests: %w", err)
-	}
-	if len(objs) == 0 {
-		return s.handleStateObjectsDeletion(ctx)
-	}
-	for _, obj := range objs {
-		if obj.GetKind() == "ConfigMap" && obj.GetName() == dcgmexporter.ConfigMapName {
-			// The API server rejects the update if the ConfigMap was replaced after the check.
-			// The object hash includes the UID, so the sync after creation updates it once.
-			obj.SetUID(configMapUID)
-		}
-	}
-	syncState, err := s.syncObjects(ctx, cr, objs)
+	syncState, err := s.configurableState.Sync(ctx, customResource, infoCatalog)
 	if err != nil {
 		return syncState, err
 	}
-	return s.deleteDisabledServiceMonitor(ctx, cr, syncState)
+	return s.deleteDisabledServiceMonitor(ctx, customResource.(*nvidiav1alpha1.GPUCluster), syncState)
 }
 
 // deleteDisabledServiceMonitor removes the exporter ServiceMonitor after the exporter is
@@ -173,10 +116,13 @@ func (s *dcgmExporterState) deleteDisabledServiceMonitor(ctx context.Context, cr
 // deleteOwnedServiceMonitor deletes the exporter ServiceMonitor when this GPUCluster
 // controls it, and leaves one created by anyone else.
 func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
-	// The cache watches this CRD by name. Asking for an unserved kind instead would repeat
-	// API discovery on every reconcile of a cluster without the Prometheus Operator.
+	// This runs on every reconcile of a default install, where the ServiceMonitor is off and
+	// the Prometheus Operator may be absent. The cache watches this CRD by name, so the Get
+	// is cheap; a RESTMapper lookup like serviceMonitorCRDServed would repeat API discovery
+	// each time the kind is not served. Rendering keeps that lookup because it runs only
+	// when the user turns the ServiceMonitor on.
 	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := s.client.Get(ctx, client.ObjectKey{Name: serviceMonitorCRDName}, crd); err != nil {
+	if err := s.client.Get(ctx, client.ObjectKey{Name: consts.ServiceMonitorCRDName}, crd); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -208,12 +154,21 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
-	opts := dcgmexporter.RenderOptions{HostNetwork: spec.IsHostNetworkEnabled(), DRA: true}
+	opts := dcgmexporter.Options{HostNetwork: spec.IsHostNetworkEnabled(), EnableDRA: true}
 	if dcgmEnabled(cr) {
-		opts.HostEngine = dcgmRemoteHostEngine
+		opts.RemoteHostEngine = dcgmRemoteHostEngine
 	}
 	settings := dcgmexporter.Resolve(spec, opts)
-	legacy := dcgmexporter.IsLegacyImage(imagePath)
+	legacy, versionKnown := dcgmexporter.ImageMode(imagePath)
+	// Rendering runs before any object is written, so a refused setting changes nothing.
+	if err := dcgmexporter.CheckManaged(spec, legacy); err != nil {
+		return nil, err
+	}
+	if legacy {
+		if err := dcgmexporter.CheckLegacyImageConfig(spec); err != nil {
+			return nil, err
+		}
+	}
 
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil {
@@ -247,33 +202,28 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
-	// Exporters from 4.10 read the settings from the generated config instead of env vars.
-	generatedConfig, generatedConfigHash, webConfigSecretName := "", "", ""
-	env := settings.Env()
-	userEnv, dropped := dcgmexporter.DropManagedEnv(spec, legacy)
-	if len(dropped) > 0 {
-		// Debug level: this repeats on every reconcile while the values stay in the CR.
-		log.FromContext(ctx).V(consts.LogLevelDebug).Info(
-			"Ignoring dcgm-exporter env vars that the Operator manages", "names", dropped)
-	}
+	// Exporters from 4.10 read their settings from the generated config instead of env vars.
+	generatedConfig, generatedConfigHash, generatedConfigUID, webConfigSecretName := "", "", "", ""
 	if !legacy {
+		if !versionKnown {
+			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
+		}
+		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)
+		if err != nil {
+			return nil, err
+		}
 		data, err := dcgmexporter.RenderConfig(spec, opts)
 		if err != nil {
 			return nil, err
 		}
-		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
+		// The object hash includes the UID, so the first sync after the ConfigMap is created
+		// sees a new hash and writes it one extra time. Later syncs leave it alone.
+		generatedConfig, generatedConfigHash, generatedConfigUID = string(data), dcgmexporter.ConfigHash(data), string(uid)
 		if spec.WebConfig != nil {
 			webConfigSecretName = spec.WebConfig.Name
 		}
-
-		// Env vars override the generated config file, so set only the node name.
-		env = []corev1.EnvVar{dcgmexporter.NodeNameEnv()}
 	}
-	env = settings.MergeUserEnv(env, userEnv, log.FromContext(ctx))
-	if !legacy {
-		// Sync refused any user config file setting, so this one is the only one.
-		env = append(env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath})
-	}
+	env := settings.ContainerEnv(spec, legacy, log.FromContext(ctx))
 
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
@@ -287,15 +237,30 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
-		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
-		GeneratedConfig:              generatedConfig,
-		GeneratedConfigHash:          generatedConfigHash,
-		WebConfigSecretName:          webConfigSecretName,
+		MetricsConfigDir:             consts.DCGMExporterMetricsConfigDir,
+		MetricsConfigKey:             consts.DCGMExporterMetricsConfigKey,
+		MetricsConfigOldPath:         consts.DCGMExporterOldMetricsConfigPath,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
+		ServiceMonitorName:           dcgmExporterServiceMonitorName,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
+		GeneratedConfig:              generatedConfig,
+		GeneratedConfigHash:          generatedConfigHash,
+		GeneratedConfigUID:           generatedConfigUID,
+		WebConfigSecretName:          webConfigSecretName,
+		ConfigFile: dcgmExporterConfigFileNames{
+			ConfigMapName:  dcgmexporter.ConfigMapName,
+			FileName:       dcgmexporter.ConfigFileName,
+			Directory:      dcgmexporter.ConfigDirectory,
+			HashAnnotation: dcgmexporter.ConfigHashAnnotation,
+			HealthPortName: dcgmexporter.HealthPortName,
+			HealthPort:     dcgmexporter.HealthPort,
+			LivenessPath:   dcgmexporter.LivenessPath,
+			ReadinessPath:  dcgmexporter.ReadinessPath,
+			WebConfigDir:   dcgmexporter.WebConfigDirectory,
+		},
 	}, nil
 }
 

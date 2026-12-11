@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 
 	kata_v1alpha1 "github.com/NVIDIA/k8s-kata-manager/api/v1alpha1/config"
@@ -1075,20 +1074,24 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
 
-	// Optional: DCGM Exporter YAML config that the Operator merges over the config it
-	// generates. The Operator keeps its own version, server.listen_health,
-	// outputs.prometheus type and listen, when hpcJobMapping is enabled,
-	// sources.hpc_jobs.mapping_dir, and, when webConfig is set,
-	// server.web_config_file. Requires DCGM Exporter 4.10 or later; with an
-	// older image the reconcile fails. Exporter env vars and args override it.
+	// Optional: DCGM Exporter config file settings, as an object, that the Operator merges
+	// over the config it generates. The Operator always keeps its own version,
+	// server.listen_health, outputs.prometheus.type and outputs.prometheus.listen.
+	// It also keeps sources.hpc_jobs.mapping_dir when hpcJobMapping is enabled, and
+	// server.web_config_file when webConfig is set.
+	// Requires DCGM Exporter 4.10 or later; with an older image the reconcile fails.
+	// Exporter env vars and args override these settings.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields
 	ExporterConfig *apiextensionsv1.JSON `json:"exporterConfig,omitempty"`
 
 	// Optional: Secret in the Operator namespace whose key holds the exporter web config
-	// (exporter-toolkit format), used to serve metrics over HTTPS. The Operator mounts the
-	// whole Secret, so the web config can name cert and key files from the same Secret.
+	// (the Prometheus exporter-toolkit format, which sets TLS and basic auth), used to serve
+	// metrics over HTTPS. The Operator mounts the whole Secret at
+	// /etc/dcgm-exporter/operator/web-config, so the web config can point at cert and key
+	// files in the same Secret, for example
+	// cert_file: /etc/dcgm-exporter/operator/web-config/tls.crt.
 	// Requires DCGM Exporter 4.10 or later.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -1186,9 +1189,12 @@ type DCGMExporterWebConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
-	// Key in the Secret that holds the web config
+	// Key in the Secret that holds the web config. The pattern is the Secret key format, so
+	// a key that can't name a file in the mounted Secret is rejected when the CR is saved.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
 	Key string `json:"key"`
 }
 
@@ -2403,33 +2409,6 @@ func (e *DCGMExporterSpec) IsPodUIDEnabled() bool {
 		return false
 	}
 	return *e.EnablePodUID
-}
-
-// PodLabelAllowlist returns the pod label allowlist to pass to DCGM Exporter, or nil to
-// pass none. With pod labels on and no allowlist in the spec or env, it returns ".*":
-// exporter 4.9 refuses to start without an allowlist, and an empty allowlist has always
-// meant every label. A pod labels or allowlist env var overrides the spec, as it does in
-// the exporter.
-func (e *DCGMExporterSpec) PodLabelAllowlist() []string {
-	if len(e.PodLabelAllowlistRegex) > 0 {
-		return e.PodLabelAllowlistRegex
-	}
-	podLabels := e.IsPodLabelsEnabled()
-	for _, env := range e.Env {
-		switch env.Name {
-		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX":
-			return nil
-		case "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS":
-			// The exporter parses its bool flags with strconv.ParseBool.
-			if enabled, err := strconv.ParseBool(env.Value); err == nil {
-				podLabels = enabled
-			}
-		}
-	}
-	if podLabels {
-		return []string{".*"}
-	}
-	return nil
 }
 
 // IsKubernetesPodMetadataEnabled returns true if any Kubernetes pod metadata

@@ -342,12 +342,13 @@ dcgmExporter:
   version: 4.10.0
   imagePullPolicy: IfNotPresent
   # Env vars override the Operator's exporter settings, except the ones that the Service,
-  # probes and mounts depend on. The Operator drops DCGM_EXPORTER_LISTEN;
-  # DCGM_HPC_JOB_MAPPING_DIR while hpcJobMapping is enabled; and from 4.10,
-  # DCGM_EXPORTER_WEB_CONFIG_FILE while webConfig is set. From 4.10 it refuses
-  # DCGM_EXPORTER_CONFIG_FILE with an error. It also refuses the matching args: --address,
-  # --hpc-job-mapping-dir while hpcJobMapping is enabled, and from 4.10 --config-file and,
-  # while webConfig is set, --web-config-file.
+  # probes and mounts depend on:
+  #   DCGM_EXPORTER_LISTEN           always ignored
+  #   DCGM_HPC_JOB_MAPPING_DIR       ignored while hpcJobMapping is enabled
+  #   DCGM_EXPORTER_WEB_CONFIG_FILE  ignored with exporter 4.10 and later while webConfig is set
+  #   DCGM_EXPORTER_CONFIG_FILE      reconcile error with exporter 4.10 and later
+  # The matching args stop the reconcile with an error under the same conditions:
+  # --address or -a, --hpc-job-mapping-dir, --web-config-file, and --config-file.
   env: []
   resources: {}
   hostPID: false
@@ -367,8 +368,10 @@ dcgmExporter:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
   # Secret in the Operator namespace whose key holds the exporter web config, to serve
-  # metrics over HTTPS. Requires exporter 4.10 or later. Also set serviceMonitor.scheme: https
-  # and, for a certificate from a private CA, serviceMonitor.tlsConfig.
+  # metrics over HTTPS. Requires exporter 4.10 or later. The Operator mounts the whole Secret
+  # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there. Also set
+  # serviceMonitor.scheme: https and, for a certificate from a private CA,
+  # serviceMonitor.tlsConfig.
   webConfig:
     name: ""
     key: ""
@@ -376,7 +379,8 @@ dcgmExporter:
     # Annotations for the DCGM Exporter Service.
     annotations: {}
     internalTrafficPolicy: Cluster
-  # serviceMonitor also takes scheme, tlsConfig and basicAuth for scraping over HTTPS.
+  # serviceMonitor also takes scheme, tlsConfig and basicAuth, which are copied to the
+  # ServiceMonitor endpoint. Set scheme: https when webConfig is set.
   serviceMonitor:
     enabled: true
     interval: 15s
@@ -403,9 +407,10 @@ dcgmExporter:
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
   # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
-  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`.
-  # Update `--collectors` or `-f` args that name the former `/etc/dcgm-exporter/dcgm-metrics.csv` path;
-  # a `DCGM_EXPORTER_COLLECTORS` env var with that path is rewritten automatically.
+  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`, which
+  # updates when the ConfigMap changes. The former `/etc/dcgm-exporter/dcgm-metrics.csv` path still
+  # works but never updates: change `--collectors` or `-f` args to the new path to reload metrics.
+  # A `DCGM_EXPORTER_COLLECTORS` env var with the former path is rewritten automatically.
   # Use "data" to build an integrated ConfigMap from a set of custom metrics as
   # part of the chart. An example of some custom metrics are shown below. Note that
   # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.
@@ -420,24 +425,35 @@ dcgmExporter:
       # Clocks
       # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
-    # Every other key under "config" is DCGM Exporter YAML (exporter 4.10 or later).
-    # The Operator merges it over the config it generates, but keeps its own version,
-    # health listener, Prometheus output type and listen address, its mapping directory
-    # when hpcJobMapping is enabled, and its web config file when webConfig is set. With an
-    # older exporter image the Operator reports an error and leaves the exporter unchanged.
-    # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by default;
-    # a Pod that rejects the YAML keeps failing, Pods not yet replaced keep their loaded config
-    # until they restart, and fixing or removing the YAML rolls the Pods again.
-    # Exporter env vars and args override this YAML.
-    # A DCGM host engine on the node's localhost also needs `hostNetwork: true`.
-    # Turning on pod UID or pod labels in this YAML grants the exporter Pod read access.
+    #
+    # DCGM Exporter YAML (exporter 4.10 or later)
+    # Every other key under "config" is DCGM Exporter YAML. The Operator merges it over the
+    # config it generates. It keeps its own values for these keys:
+    # - always: version, server.listen_health, outputs.prometheus.type and
+    #   outputs.prometheus.listen
+    # - while hpcJobMapping is enabled: sources.hpc_jobs.mapping_dir
+    # - while webConfig is set: server.web_config_file
+    # With an older exporter image the Operator reports an error and leaves the exporter
+    # unchanged. Exporter env vars and args override this YAML.
+    # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by
+    # default: a Pod whose exporter rejects the YAML keeps restarting, Pods not yet replaced
+    # keep their loaded config until they restart, and fixing or removing the YAML rolls the
+    # Pods again.
+    # If this YAML points sources.dcgm.hostengine at the node's localhost, also set
+    # `hostNetwork: true`.
+    # Turning on sources.kubernetes.pod_uid or pod_labels.enabled in this YAML lets the
+    # exporter Pod read Pods from the Kubernetes API. Without pod_labels.allow, every label
+    # is allowed.
+    # Example:
     # observability:
     #   logs:
     #     format: json
+    #
     # The Operator generates the config below with the default values and merges this YAML
     # over it. Maps merge by key, and a list replaces the whole list: to change one entry
     # in "metrics", copy all of it. Keys marked "managed" are set back to the Operator's
-    # value. Keys marked "from" change with the setting named.
+    # value. Keys marked "from X" follow setting X. This is a reference only; don't
+    # uncomment it.
     # Operator defaults:
     # version: 2  # managed
     # metrics:

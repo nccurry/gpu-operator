@@ -29,7 +29,7 @@ import (
 func TestRenderConfig(t *testing.T) {
 	tests := map[string]struct {
 		spec    gpuv1.DCGMExporterSpec
-		options RenderOptions
+		options Options
 		// exporterConfig is the user's exporter YAML.
 		exporterConfig string
 		// update changes the default config into the expected one.
@@ -45,13 +45,13 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"standalone host engine": {
-			options: RenderOptions{HostEngine: "nvidia-dcgm:5555"},
+			options: Options{RemoteHostEngine: "nvidia-dcgm:5555"},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dcgm": map[string]any{"hostengine": "nvidia-dcgm:5555"}}
 			},
 		},
 		"host networking binds health to loopback": {
-			options: RenderOptions{HostNetwork: true},
+			options: Options{HostNetwork: true},
 			update: func(config map[string]any) {
 				config["server"] = map[string]any{"listen_health": "127.0.0.1:9401"}
 			},
@@ -75,7 +75,7 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"DRA": {
-			options: RenderOptions{DRA: true},
+			options: Options{EnableDRA: true},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dra": map[string]any{"mode": "kubernetes"}}
 				enrichment(config)["dra"] = "auto"
@@ -106,7 +106,7 @@ func TestRenderConfig(t *testing.T) {
 		},
 		"exporter YAML merges into generated maps": {
 			spec:           gpuv1.DCGMExporterSpec{EnablePodLabels: new(true)},
-			options:        RenderOptions{HostEngine: "nvidia-dcgm:5555"},
+			options:        Options{RemoteHostEngine: "nvidia-dcgm:5555"},
 			exporterConfig: `{sources: {dcgm: {hostengine: "localhost:5555"}, kubernetes: {pod_labels: {allow: ["^app$"]}}}}`,
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{
@@ -119,7 +119,7 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"exporter YAML null leaves the generated value": {
-			options:        RenderOptions{HostEngine: "nvidia-dcgm:5555"},
+			options:        Options{RemoteHostEngine: "nvidia-dcgm:5555"},
 			exporterConfig: `{sources: null, observability: {logs: null, metrics: {enabled: true}}}`,
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dcgm": map[string]any{"hostengine": "nvidia-dcgm:5555"}}
@@ -127,7 +127,7 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"exporter YAML can't change the Operator's keys": {
-			options: RenderOptions{HostNetwork: true},
+			options: Options{HostNetwork: true},
 			exporterConfig: `{version: 3, server: {listen_health: ":9999", read_timeout: 5s},
 				outputs: {prometheus: {listen: ":9500", schema: custom}}}`,
 			update: func(config map[string]any) {
@@ -154,6 +154,31 @@ func TestRenderConfig(t *testing.T) {
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"hpc_jobs": map[string]any{"mapping_dir": "/var/lib/dcgm-exporter/job-mapping"}}
 				enrichment(config)["hpc_jobs"] = "auto"
+			},
+		},
+		"exporter YAML pod labels without an allowlist allow every label": {
+			exporterConfig: `{sources: {kubernetes: {pod_labels: {enabled: true}}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_labels": map[string]any{"enabled": true, "allow": []any{".*"}},
+				}}
+			},
+		},
+		"exporter YAML pod UID without an allowlist allows every label": {
+			exporterConfig: `{sources: {kubernetes: {pod_uid: true}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_uid":    true,
+					"pod_labels": map[string]any{"allow": []any{".*"}},
+				}}
+			},
+		},
+		"exporter YAML pod labels keep their allowlist": {
+			exporterConfig: `{sources: {kubernetes: {pod_labels: {enabled: true, allow: ["^app$"]}}}}`,
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_labels": map[string]any{"enabled": true, "allow": []any{"^app$"}},
+				}}
 			},
 		},
 		"exporter YAML that replaces the Operator's maps": {
@@ -199,6 +224,15 @@ func TestRenderConfig(t *testing.T) {
 	}
 }
 
+// The table above compares parsed YAML, which turns numbers into floats, so check the
+// rendered text for a number that a float can't hold.
+func TestRenderConfigKeepsLargeNumbers(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{ExporterConfig: exporterConfig(t, `{observability: {trace_id: 12345678901234567891}}`)}
+	data, err := RenderConfig(spec, Options{})
+	require.NoError(t, err)
+	require.Contains(t, string(data), "trace_id: 12345678901234567891\n")
+}
+
 func TestExporterConfigChecks(t *testing.T) {
 	tests := map[string]struct {
 		exporterConfig  string
@@ -241,7 +275,7 @@ func TestExporterConfigChecks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{ExporterConfig: exporterConfig(t, test.exporterConfig), WebConfig: test.webConfig}
 
-			_, err := RenderConfig(spec, RenderOptions{})
+			_, err := RenderConfig(spec, Options{})
 			legacyErr := CheckLegacyImageConfig(spec)
 			switch {
 			case test.wantErr != "":
@@ -262,10 +296,6 @@ func TestExporterConfigChecks(t *testing.T) {
 			require.Equal(t, test.wantPodMetadata, ExporterConfigEnablesPodMetadata(spec))
 		})
 	}
-}
-
-var webConfig = &gpuv1.DCGMExporterWebConfig{
-	Name: "exporter-tls", Key: "web.yaml",
 }
 
 func metric(config map[string]any) map[string]any {
