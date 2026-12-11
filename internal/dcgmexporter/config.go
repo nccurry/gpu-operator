@@ -22,8 +22,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"slices"
-	"strings"
 
 	"sigs.k8s.io/yaml"
 
@@ -168,56 +166,4 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 func ConfigHash(config []byte) string {
 	sum := sha256.Sum256(config)
 	return hex.EncodeToString(sum[:])
-}
-
-// The exporter prefers env vars and args over its config file. These would move the metrics
-// listener away from the port that the Service targets, or replace the generated config.
-var (
-	managedEnvNames = []string{"DCGM_EXPORTER_LISTEN", ConfigFileEnvName}
-	// webConfigFileEnvName and webConfigFileArgName would replace server.web_config_file,
-	// which points at the mounted webConfig Secret.
-	webConfigFileEnvName = "DCGM_EXPORTER_WEB_CONFIG_FILE"
-	webConfigFileArgName = "web-config-file"
-	// managedArgNames are the exporter flags behind managedEnvNames, with their short forms.
-	managedArgNames = []string{"address", "a", "config-file"}
-)
-
-// DropManagedEnv returns spec.Env without the variables that would override the generated
-// config, and the names it dropped. Dropping them instead of failing lets values written
-// for older exporters keep working. spec is not changed.
-func DropManagedEnv(spec *gpuv1.DCGMExporterSpec) (kept []gpuv1.EnvVar, dropped []string) {
-	managed := managedEnvNames
-	if spec.WebConfig != nil {
-		managed = append(slices.Clip(managed), webConfigFileEnvName)
-	}
-	for _, e := range spec.Env {
-		if slices.Contains(managed, e.Name) {
-			dropped = append(dropped, e.Name)
-			continue
-		}
-		kept = append(kept, e)
-	}
-	return kept, dropped
-}
-
-// CheckArgs returns an error if spec.Args set the metrics listen address, the config file
-// or, with webConfig, the web config file, which the generated config manages. The exporter
-// parses flags with one or two leading dashes, and with the value either in the same arg
-// after = or in the next arg.
-func CheckArgs(spec *gpuv1.DCGMExporterSpec) error {
-	managed := managedArgNames
-	if spec.WebConfig != nil {
-		managed = append(slices.Clip(managed), webConfigFileArgName)
-	}
-	for _, arg := range spec.Args {
-		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		if slices.Contains(managed, name) {
-			return fmt.Errorf("remove the dcgm-exporter arg %q: the Operator sets this in the generated config "+
-				"for DCGM Exporter 4.10 and later", arg)
-		}
-	}
-	return nil
 }

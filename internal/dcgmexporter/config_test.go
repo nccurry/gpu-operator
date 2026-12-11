@@ -17,7 +17,6 @@
 package dcgmexporter
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -286,85 +285,4 @@ func exporterConfig(t *testing.T, yamlText string) *apiextensionsv1.JSON {
 	data, err := yaml.YAMLToJSON([]byte(yamlText))
 	require.NoError(t, err)
 	return &apiextensionsv1.JSON{Raw: data}
-}
-
-func TestDropManagedEnv(t *testing.T) {
-	interval := gpuv1.EnvVar{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}
-	webConfigFile := gpuv1.EnvVar{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"}
-	env := []gpuv1.EnvVar{
-		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
-		interval,
-		{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom.yaml"},
-		webConfigFile,
-	}
-
-	tests := map[string]struct {
-		webConfig   *gpuv1.DCGMExporterWebConfig
-		wantKept    []gpuv1.EnvVar
-		wantDropped []string
-	}{
-		"without webConfig": {
-			wantKept:    []gpuv1.EnvVar{interval, webConfigFile},
-			wantDropped: []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE"},
-		},
-		"with webConfig": {
-			webConfig:   &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"},
-			wantKept:    []gpuv1.EnvVar{interval},
-			wantDropped: []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE", "DCGM_EXPORTER_WEB_CONFIG_FILE"},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{Env: slices.Clone(env), WebConfig: test.webConfig}
-			kept, dropped := DropManagedEnv(spec)
-			require.Equal(t, test.wantKept, kept)
-			require.Equal(t, test.wantDropped, dropped)
-			require.Equal(t, env, spec.Env, "the input must not change")
-		})
-	}
-}
-
-func TestCheckArgs(t *testing.T) {
-	tests := map[string]struct {
-		args      []string
-		webConfig bool
-		wantErr   string
-	}{
-		"no args":            {},
-		"other flags":        {args: []string{"-f", "/etc/custom.csv", "--collect-interval=10000"}},
-		"address value only": {args: []string{"--web-config-file", "address"}},
-		"long address":       {args: []string{"--address", ":9600"}, wantErr: `"--address"`},
-		"long address equals": {
-			args: []string{"--address=:9600"}, wantErr: `"--address=:9600"`,
-		},
-		"single dash address": {args: []string{"-address=:9600"}, wantErr: `"-address=:9600"`},
-		"short address":       {args: []string{"-a", ":9600"}, wantErr: `"-a"`},
-		"short address equals": {
-			args: []string{"-a=:9600"}, wantErr: `"-a=:9600"`,
-		},
-		"double dash short address": {args: []string{"--a", ":9600"}, wantErr: `"--a"`},
-		"config file":               {args: []string{"--config-file", "/custom.yaml"}, wantErr: `"--config-file"`},
-		"config file equals": {
-			args: []string{"-config-file=/custom.yaml"}, wantErr: `"-config-file=/custom.yaml"`,
-		},
-		"web config file with webConfig": {
-			args: []string{"--web-config-file", "/web.yaml"}, webConfig: true, wantErr: `"--web-config-file"`,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{Args: test.args}
-			if test.webConfig {
-				spec.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}
-			}
-			err := CheckArgs(spec)
-			if test.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, "remove the dcgm-exporter arg "+test.wantErr)
-		})
-	}
 }

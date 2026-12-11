@@ -342,6 +342,13 @@ dcgmExporter:
   image: dcgm-exporter
   version: 4.10.0
   imagePullPolicy: IfNotPresent
+  # Env vars override the Operator's exporter settings, except the ones that the Service,
+  # probes and mounts depend on. The Operator drops DCGM_EXPORTER_LISTEN;
+  # DCGM_HPC_JOB_MAPPING_DIR while hpcJobMapping is enabled; and from 4.10,
+  # DCGM_EXPORTER_WEB_CONFIG_FILE while webConfig is set. From 4.10 it refuses
+  # DCGM_EXPORTER_CONFIG_FILE with an error. It also refuses the matching args: --address,
+  # --hpc-job-mapping-dir while hpcJobMapping is enabled, and from 4.10 --config-file and,
+  # while webConfig is set, --web-config-file.
   env: []
   resources: {}
   hostPID: false
@@ -428,6 +435,42 @@ dcgmExporter:
     # observability:
     #   logs:
     #     format: json
+    # The Operator generates the config below with the default values and merges this YAML
+    # over it. Maps merge by key, and a list replaces the whole list: to change one entry
+    # in "metrics", copy all of it. Keys marked "managed" are set back to the Operator's
+    # value. Keys marked "from" change with the setting named.
+    # Operator defaults:
+    # version: 2  # managed
+    # metrics:
+    #   - name: default
+    #     file: /etc/dcgm-exporter/default-counters.csv  # from config.name
+    #     every: 30s
+    #     enrichment:
+    #       kubernetes: auto
+    #       container: false
+    #       dra: false  # auto on the GPUCluster CRD
+    #       hpc_jobs: false  # from hpcJobMapping.enabled
+    # outputs:
+    #   prometheus:
+    #     type: prometheus  # managed
+    #     schema: dcgm/v1
+    #     listen: ":9400"  # managed
+    # server:
+    #   listen_health: ":9401"  # managed; 127.0.0.1:9401 with hostNetwork
+    # The Operator adds these sources when the settings named are on:
+    # sources:
+    #   dcgm:
+    #     hostengine: nvidia-dcgm:5555  # from dcgm.enabled; nvidia-dcgm-dra:5555 on GPUCluster
+    #   dra:
+    #     mode: kubernetes  # on the GPUCluster CRD
+    #   hpc_jobs:
+    #     mapping_dir: /var/lib/dcgm-exporter/job-mapping  # managed; from hpcJobMapping
+    #   kubernetes:
+    #     pod_uid: true  # from enablePodUID
+    #     pod_labels:
+    #       enabled: true  # from enablePodLabels
+    #       allow: [".*"]  # from podLabelAllowlistRegex
+    # End of the Operator defaults.
 gfd:
   enabled: true
   repository: nvcr.io/nvidia
