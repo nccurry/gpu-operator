@@ -723,6 +723,8 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 		webConfig   bool
 		wantLegacy  bool
 	}{
+		"4.8":                      {version: "4.8.4", wantLegacy: true},
+		"4.8 paired":               {version: "4.6.0-4.8.3-ubuntu22.04", wantLegacy: true},
 		"4.9":                      {version: "4.9.0", wantLegacy: true},
 		"4.9 on the host network":  {version: "4.9.0", hostNetwork: true, wantLegacy: true},
 		"4.10":                     {version: "4.10.0"},
@@ -890,6 +892,10 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		"4.10 refuses an HPC directory arg while HPC job mapping is on": {
 			version: "4.10.0", hpc: true, args: []string{"--hpc-job-mapping-dir", "/custom/hpc"},
 			wantErr: `remove the dcgm-exporter arg "--hpc-job-mapping-dir"`, want: "absent",
+		},
+		"4.10 refuses a web config file arg while webConfig is set": {
+			version: "4.10.0", webConfig: true, args: []string{"--web-config-file", "/custom-web.yaml"},
+			wantErr: `remove the dcgm-exporter arg "--web-config-file"`, want: "absent",
 		},
 		"4.9 refuses a listen arg": {
 			version: "4.9.0", args: []string{"--address=:9600"}, wantErr: `remove the dcgm-exporter arg "--address=:9600"`, want: "absent",
