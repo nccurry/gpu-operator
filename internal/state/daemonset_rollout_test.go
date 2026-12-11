@@ -17,36 +17,39 @@
 package state
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
-	gpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 )
-
-// daemonSetRolloutRenderer is implemented by the GPUCluster operand states.
-type daemonSetRolloutRenderer interface {
-	getManifestObjects(context.Context, *gpuv1alpha1.GPUCluster, InfoCatalog) ([]*unstructured.Unstructured, error)
-}
 
 // TestGPUClusterDaemonSetRollout renders the shared settings through each operand.
 func TestGPUClusterDaemonSetRollout(t *testing.T) {
-	states := map[string]func(*testing.T) daemonSetRolloutRenderer{
-		"standalone DCGM": func(t *testing.T) daemonSetRolloutRenderer { return newTestDCGMState(t) },
-		"DCGM exporter":   func(t *testing.T) daemonSetRolloutRenderer { return newTestDCGMExporterState(t, false) },
-		"DRA plugin":      func(t *testing.T) daemonSetRolloutRenderer { return newTestDRAState(t) },
-		"DRA validator":   func(t *testing.T) daemonSetRolloutRenderer { return newTestDRAValidationState(t) },
+	full := intstr.FromString("100%")
+	states := map[string]struct {
+		newState func(*testing.T) manifestRenderer
+		// wantDefaultMaxUnavailable is the workload's own limit, or nil for the Kubernetes default.
+		wantDefaultMaxUnavailable *intstr.IntOrString
+	}{
+		"standalone DCGM": {newState: func(t *testing.T) manifestRenderer { return newTestDCGMState(t) }},
+		"DCGM exporter":   {newState: func(t *testing.T) manifestRenderer { return newTestDCGMExporterState(t, false) }},
+		"DRA plugin": {
+			newState:                  func(t *testing.T) manifestRenderer { return newTestDRAState(t) },
+			wantDefaultMaxUnavailable: &full,
+		},
+		"DRA validator": {
+			newState:                  func(t *testing.T) manifestRenderer { return newTestDRAValidationState(t) },
+			wantDefaultMaxUnavailable: &full,
+		},
 	}
 
-	for name, newState := range states {
+	for name, test := range states {
 		t.Run(name, func(t *testing.T) {
-			state := newState(t)
+			state := test.newState(t)
 			cr := exporterCR(&gpuv1.DCGMExporterSpec{})
 			cr.Spec.DCGM = &gpuv1.DCGMSpec{Enabled: new(true)}
 			catalog := draSupportedCatalog()
@@ -56,16 +59,16 @@ func TestGPUClusterDaemonSetRollout(t *testing.T) {
 			require.NoError(t, err)
 			defaultStrategy := findDaemonSet(t, objects).Spec.UpdateStrategy
 			assert.Equal(t, appsv1.RollingUpdateDaemonSetStrategyType, defaultStrategy.Type)
-			if name == "DRA plugin" || name == "DRA validator" {
+			if test.wantDefaultMaxUnavailable != nil {
 				require.NotNil(t, defaultStrategy.RollingUpdate)
-				assert.Equal(t, new(intstr.FromString("100%")), defaultStrategy.RollingUpdate.MaxUnavailable)
+				assert.Equal(t, test.wantDefaultMaxUnavailable, defaultStrategy.RollingUpdate.MaxUnavailable)
 			} else {
 				assert.Nil(t, defaultStrategy.RollingUpdate)
 			}
 
 			for _, limit := range []intstr.IntOrString{intstr.FromInt(2), intstr.FromString("25%")} {
 				cr.Spec.Daemonsets.RollingUpdate = &gpuv1.RollingUpdateSpec{MaxUnavailable: limit.String()}
-				objects, err := state.getManifestObjects(t.Context(), cr, catalog)
+				objects, err = state.getManifestObjects(t.Context(), cr, catalog)
 				require.NoError(t, err)
 				strategy := findDaemonSet(t, objects).Spec.UpdateStrategy
 				require.NotNil(t, strategy.RollingUpdate)

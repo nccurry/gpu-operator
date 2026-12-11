@@ -52,13 +52,13 @@ daemonsets:
   # The GPUCluster DRA kubelet plugin and validator default to 100%. Other rolling workloads default to 1.
   rollingUpdate:
     maxUnavailable: ""
-  # podSecurityContext sets Pod-level security defaults for operand DaemonSets.
+  # podSecurityContext sets the Pod-level security context of every operand DaemonSet.
+  # NVIDIADriver CRs use their own spec.podSecurityContext instead.
   # Example (SELinux):
   # podSecurityContext:
   #   seLinuxOptions:
   #     type: spc_t
   #     level: s0
-  # NVIDIA driver CRs use their own spec.podSecurityContext setting.
 
 validator:
   repository: nvcr.io/nvidia

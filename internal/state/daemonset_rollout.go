@@ -17,6 +17,7 @@
 package state
 
 import (
+	"context"
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -27,13 +28,24 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/daemonset"
 )
 
-// applyDaemonSetRollout applies the GPUCluster rollout overrides to rendered DaemonSets.
-func applyDaemonSetRollout(objects []*unstructured.Unstructured, settings *gpuv1.DaemonsetsSpec) error {
-	if settings.UpdateStrategy != string(appsv1.OnDeleteDaemonSetStrategyType) &&
-		(settings.RollingUpdate == nil || settings.RollingUpdate.MaxUnavailable == "") {
-		return nil
+// renderWithDaemonSetRollout renders the state's objects and applies the GPUCluster's
+// shared DaemonSet rollout settings before any objects are synced.
+func (s *stateSkel) renderWithDaemonSetRollout(
+	ctx context.Context, data any, settings *gpuv1.DaemonsetsSpec,
+) ([]*unstructured.Unstructured, error) {
+	objects, err := s.renderObjects(ctx, data)
+	if err != nil {
+		return nil, err
 	}
+	if err := applyDaemonSetRollout(objects, settings); err != nil {
+		return nil, err
+	}
+	return objects, nil
+}
 
+// applyDaemonSetRollout applies the GPUCluster rollout overrides to rendered DaemonSets.
+// daemonset.ApplyUpdateStrategy leaves a strategy unchanged when nothing overrides it.
+func applyDaemonSetRollout(objects []*unstructured.Unstructured, settings *gpuv1.DaemonsetsSpec) error {
 	for _, object := range objects {
 		if object.GroupVersionKind() != appsv1.SchemeGroupVersion.WithKind("DaemonSet") {
 			continue

@@ -22,26 +22,28 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	gpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 )
 
-// daemonSetSecurityContextRenderer is implemented by the GPUCluster operand states.
-type daemonSetSecurityContextRenderer interface {
+// manifestRenderer is implemented by the GPUCluster operand states.
+type manifestRenderer interface {
 	getManifestObjects(context.Context, *gpuv1alpha1.GPUCluster, InfoCatalog) ([]*unstructured.Unstructured, error)
 }
 
 // TestGPUClusterDaemonSetPodSecurityContext renders the shared setting through each operand.
 func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
-	states := map[string]func(*testing.T) daemonSetSecurityContextRenderer{
-		"standalone DCGM": func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDCGMState(t) },
-		"DCGM exporter":   func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDCGMExporterState(t, false) },
-		"DRA plugin":      func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDRAState(t) },
-		"DRA validator":   func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDRAValidationState(t) },
+	states := map[string]func(*testing.T) manifestRenderer{
+		"standalone DCGM": func(t *testing.T) manifestRenderer { return newTestDCGMState(t) },
+		"DCGM exporter":   func(t *testing.T) manifestRenderer { return newTestDCGMExporterState(t, false) },
+		"DRA plugin":      func(t *testing.T) manifestRenderer { return newTestDRAState(t) },
+		"DRA validator":   func(t *testing.T) manifestRenderer { return newTestDRAValidationState(t) },
 	}
 
 	for name, newState := range states {
@@ -67,29 +69,36 @@ func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
 			assert.Equal(t, original.InitContainers, configured.InitContainers)
 
 			// The rollout override and the security context apply in the same render.
-			cr.Spec.Daemonsets.RollingUpdate = &gpuv1.RollingUpdateSpec{MaxUnavailable: "25%"}
-			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
+			withRollout := cr.DeepCopy()
+			withRollout.Spec.Daemonsets.RollingUpdate = &gpuv1.RollingUpdateSpec{MaxUnavailable: "25%"}
+			combined, err := state.getManifestObjects(t.Context(), withRollout, catalog)
 			require.NoError(t, err)
-			both := findDaemonSet(t, objects)
+			both := findDaemonSet(t, combined)
 			assert.Equal(t, cr.Spec.Daemonsets.PodSecurityContext, both.Spec.Template.Spec.SecurityContext)
 			require.NotNil(t, both.Spec.UpdateStrategy.RollingUpdate)
 			assert.Equal(t, "25%", both.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable.String())
-			cr.Spec.Daemonsets.RollingUpdate = nil
 
-			// Start with a persisted DaemonSet that already has the shared setting.
-			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).
-				WithObjects(findByKind(objects, "DaemonSet")).Build()
+			// Persist the DaemonSet the way a sync does, so it carries the hash annotation.
+			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).Build()
 			skel := newTestSkel(t, k8sClient)
+			noOwner := func(*unstructured.Unstructured) error { return nil }
+			configuredObj := findByKind(objects, "DaemonSet")
+			_, err = skel.createOrUpdateObjs(t.Context(), noOwner, []*unstructured.Unstructured{configuredObj})
+			require.NoError(t, err)
+			persisted := &appsv1.DaemonSet{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(configuredObj), persisted))
+			require.Equal(t, cr.Spec.Daemonsets.PodSecurityContext, persisted.Spec.Template.Spec.SecurityContext)
 
 			// Clearing the setting restores the defaults on the persisted template.
 			cr.Spec.Daemonsets.PodSecurityContext = nil
 			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
 			require.NoError(t, err)
-			latest, err := skel.createOrUpdateObjs(t.Context(), func(*unstructured.Unstructured) error {
-				return nil
-			}, []*unstructured.Unstructured{findByKind(objects, "DaemonSet")})
+			cleared := findByKind(objects, "DaemonSet")
+			_, err = skel.createOrUpdateObjs(t.Context(), noOwner, []*unstructured.Unstructured{cleared})
 			require.NoError(t, err)
-			assert.Equal(t, original, findDaemonSet(t, latest).Spec.Template.Spec)
+			persisted = &appsv1.DaemonSet{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cleared), persisted))
+			assert.Equal(t, original, persisted.Spec.Template.Spec)
 		})
 	}
 }
