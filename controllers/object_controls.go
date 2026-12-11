@@ -3932,7 +3932,9 @@ func transformVGPUManagerContainer(obj *appsv1.DaemonSet, config *gpuv1.ClusterP
 	return nil
 }
 
-// applyUpdateStrategyConfig keeps the NVIDIA driver on its maintenance-managed rollout policy.
+// applyUpdateStrategyConfig applies the shared daemonsets update strategy to obj. It skips the
+// NVIDIA driver DaemonSet, which keeps OnDelete so the driver upgrade controller decides when
+// driver Pods restart.
 func applyUpdateStrategyConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec) error {
 	if strings.HasPrefix(obj.Name, commonDriverDaemonsetName) {
 		return nil

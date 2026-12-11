@@ -22,7 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -86,11 +89,28 @@ func TestGPUClusterDaemonSetRollout(t *testing.T) {
 			assert.Equal(t, appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType},
 				findDaemonSet(t, objects).Spec.UpdateStrategy)
 
-			cr.Spec.Daemonsets.RollingUpdate = nil
+			// Persist a DaemonSet with an override the way a sync does, then clear the
+			// override: the stored DaemonSet must get the workload default back.
 			cr.Spec.Daemonsets.UpdateStrategy = "RollingUpdate"
+			cr.Spec.Daemonsets.RollingUpdate.MaxUnavailable = "25%"
+			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
+			require.NoError(t, err)
+			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).Build()
+			skel := newTestSkel(t, k8sClient)
+			noOwner := func(*unstructured.Unstructured) error { return nil }
+			_, err = skel.createOrUpdateObjs(t.Context(), noOwner, []*unstructured.Unstructured{findByKind(objects, "DaemonSet")})
+			require.NoError(t, err)
+
+			cr.Spec.Daemonsets.RollingUpdate = nil
 			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
 			require.NoError(t, err)
 			assert.Equal(t, defaultStrategy, findDaemonSet(t, objects).Spec.UpdateStrategy)
+			cleared := findByKind(objects, "DaemonSet")
+			_, err = skel.createOrUpdateObjs(t.Context(), noOwner, []*unstructured.Unstructured{cleared})
+			require.NoError(t, err)
+			persisted := &appsv1.DaemonSet{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cleared), persisted))
+			assert.Equal(t, defaultStrategy, persisted.Spec.UpdateStrategy)
 		})
 	}
 }

@@ -141,6 +141,7 @@ spec:
     {{- if .Values.hostPaths.kubeletRootDir }}
     kubeletRootDir: {{ .Values.hostPaths.kubeletRootDir }}
     {{- end }}
+  {{- /* The CRD field is a string; convert a number such as maxUnavailable: 2. */}}
   {{- $daemonsets := deepCopy .Values.daemonsets }}
   {{- with $daemonsets.rollingUpdate }}
   {{- if hasKey . "maxUnavailable" }}

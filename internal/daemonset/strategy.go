@@ -28,7 +28,9 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-// ApplyUpdateStrategy applies shared settings to a workload's default update strategy.
+// ApplyUpdateStrategy changes strategy to match settings: OnDelete replaces it, a
+// non-empty maxUnavailable makes it RollingUpdate with that limit, and otherwise it is left
+// unchanged.
 func ApplyUpdateStrategy(strategy *appsv1.DaemonSetUpdateStrategy, settings *gpuv1.DaemonsetsSpec) error {
 	if settings.UpdateStrategy == string(appsv1.OnDeleteDaemonSetStrategyType) {
 		*strategy = appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType}
@@ -39,22 +41,38 @@ func ApplyUpdateStrategy(strategy *appsv1.DaemonSetUpdateStrategy, settings *gpu
 		return nil
 	}
 
-	limit := settings.RollingUpdate.MaxUnavailable
-	number, percentage := strings.CutSuffix(limit, "%")
-	count, err := strconv.ParseInt(number, 10, 32)
-	if err != nil || count <= 0 || (percentage && (count > 100 || len(validation.IsValidPercent(limit)) != 0)) {
-		return fmt.Errorf("daemonsets.rollingUpdate.maxUnavailable must be a positive count or a percentage from 1%% to 100%%")
+	maxUnavailable, err := parseMaxUnavailable(settings.RollingUpdate.MaxUnavailable)
+	if err != nil {
+		return err
 	}
-
-	maxUnavailable := intstr.FromInt32(int32(count))
-	if percentage {
-		maxUnavailable = intstr.FromString(limit)
-	}
-
 	if strategy.RollingUpdate == nil {
 		strategy.RollingUpdate = &appsv1.RollingUpdateDaemonSet{}
 	}
 	strategy.Type = appsv1.RollingUpdateDaemonSetStrategyType
 	strategy.RollingUpdate.MaxUnavailable = &maxUnavailable
 	return nil
+}
+
+// parseMaxUnavailable accepts a positive whole number or a percentage from 1% to 100%.
+// Kubernetes would reject 0, and more than 100% means nothing for a DaemonSet.
+func parseMaxUnavailable(limit string) (intstr.IntOrString, error) {
+	invalid := fmt.Errorf("spec.daemonsets.rollingUpdate.maxUnavailable %q must be a positive whole number "+
+		"or a percentage from 1%% to 100%%", limit)
+
+	if number, isPercent := strings.CutSuffix(limit, "%"); isPercent {
+		if len(validation.IsValidPercent(limit)) != 0 {
+			return intstr.IntOrString{}, invalid
+		}
+		percent, err := strconv.Atoi(number)
+		if err != nil || percent < 1 || percent > 100 {
+			return intstr.IntOrString{}, invalid
+		}
+		return intstr.FromString(limit), nil
+	}
+
+	count, err := strconv.ParseInt(limit, 10, 32)
+	if err != nil || count < 1 {
+		return intstr.IntOrString{}, invalid
+	}
+	return intstr.FromInt32(int32(count)), nil
 }

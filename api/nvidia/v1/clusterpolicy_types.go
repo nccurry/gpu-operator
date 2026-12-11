@@ -346,7 +346,8 @@ type DaemonsetsSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Operand DaemonSet update strategy"
 	UpdateStrategy string `json:"updateStrategy,omitempty"`
 
-	// RollingUpdate configures rolling updates for operands. Each workload keeps its default when omitted.
+	// RollingUpdate sets rolling update options for operand DaemonSets. When maxUnavailable is
+	// empty, each DaemonSet keeps its own default.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Operand DaemonSet rolling update options"
 	RollingUpdate *RollingUpdateSpec `json:"rollingUpdate,omitempty"`
@@ -1404,6 +1405,9 @@ type KernelModuleConfigSpec struct {
 
 // RollingUpdateSpec defines configuration for the rolling update of all DaemonSet pods
 type RollingUpdateSpec struct {
+	// MaxUnavailable is the most Pods of each DaemonSet that can be unavailable during a
+	// rolling update, as a count ("1") or a percentage ("25%"). When empty, each DaemonSet
+	// keeps its own default.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Maximum number or percentage of unavailable DaemonSet pods during a rollout"
