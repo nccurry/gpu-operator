@@ -22,8 +22,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -66,20 +68,27 @@ func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
 			assert.Equal(t, original.Containers, configured.Containers)
 			assert.Equal(t, original.InitContainers, configured.InitContainers)
 
-			// Start with a persisted DaemonSet that already has the shared setting.
-			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).
-				WithObjects(findByKind(objects, "DaemonSet")).Build()
+			// Persist the DaemonSet the way a sync does, so it carries the hash annotation.
+			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).Build()
 			skel := newTestSkel(t, k8sClient)
+			noOwner := func(*unstructured.Unstructured) error { return nil }
+			configuredObj := findByKind(objects, "DaemonSet")
+			_, err = skel.createOrUpdateObjs(t.Context(), noOwner, []*unstructured.Unstructured{configuredObj})
+			require.NoError(t, err)
+			persisted := &appsv1.DaemonSet{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(configuredObj), persisted))
+			require.Equal(t, cr.Spec.Daemonsets.PodSecurityContext, persisted.Spec.Template.Spec.SecurityContext)
 
 			// Clearing the setting restores the defaults on the persisted template.
 			cr.Spec.Daemonsets.PodSecurityContext = nil
 			objects, err = state.getManifestObjects(t.Context(), cr, catalog)
 			require.NoError(t, err)
-			latest, err := skel.createOrUpdateObjs(t.Context(), func(*unstructured.Unstructured) error {
-				return nil
-			}, []*unstructured.Unstructured{findByKind(objects, "DaemonSet")})
+			cleared := findByKind(objects, "DaemonSet")
+			_, err = skel.createOrUpdateObjs(t.Context(), noOwner, []*unstructured.Unstructured{cleared})
 			require.NoError(t, err)
-			assert.Equal(t, original, findDaemonSet(t, latest).Spec.Template.Spec)
+			persisted = &appsv1.DaemonSet{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cleared), persisted))
+			assert.Equal(t, original, persisted.Spec.Template.Spec)
 		})
 	}
 }
