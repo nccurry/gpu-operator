@@ -18,6 +18,7 @@ package gpuoperator
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -28,6 +29,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
+
+	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
@@ -252,4 +256,55 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestDCGMExporterConfigDefaults checks that the commented Operator defaults under
+// dcgmExporter.config in values.yaml match the config that the Operator generates.
+func TestDCGMExporterConfigDefaults(t *testing.T) {
+	data, err := os.ReadFile("values.yaml")
+	require.NoError(t, err)
+	values := string(data)
+	defaults := commentedYAML(t, values, "# Operator defaults:", "# The Operator adds these sources")
+	sources := commentedYAML(t, values, "# The Operator adds these sources when the settings named are on:",
+		"# End of the Operator defaults.")
+
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{}, dcgmexporter.RenderOptions{})
+	require.NoError(t, err)
+	require.Equal(t, unmarshal(t, generated), defaults)
+
+	on := new(true)
+	generated, err = dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{
+		EnablePodLabels: on,
+		EnablePodUID:    on,
+		HPCJobMapping:   &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: on},
+	}, dcgmexporter.RenderOptions{HostEngine: "nvidia-dcgm:5555", DRA: true})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"sources": unmarshal(t, generated)["sources"]}, sources)
+}
+
+// commentedYAML parses the commented YAML lines between the lines that contain start and end.
+func commentedYAML(t *testing.T, text, start, end string) map[string]any {
+	t.Helper()
+	_, after, found := strings.Cut(text, start+"\n")
+	require.True(t, found, "values.yaml has no %q line", start)
+	block, _, found := strings.Cut(after, end)
+	require.True(t, found, "values.yaml has no %q line", end)
+	var lines []string
+	for line := range strings.SplitSeq(block, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		yamlLine, ok := strings.CutPrefix(line, "# ")
+		require.True(t, ok, "line %q is not commented YAML", line)
+		lines = append(lines, yamlLine)
+	}
+	return unmarshal(t, []byte(strings.Join(lines, "\n")))
+}
+
+func unmarshal(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &out))
+	return out
 }
