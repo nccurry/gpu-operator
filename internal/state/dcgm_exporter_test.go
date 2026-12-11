@@ -36,6 +36,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 
@@ -373,8 +374,8 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 }
 
 // newTestDCGMExporterSyncState returns the exporter state with a client that can store
-// every object it renders, for tests that call Sync.
-func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, client.Client) {
+// every object it renders, for tests that call Sync. Optional funcs intercept client calls.
+func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool, funcs ...interceptor.Funcs) (State, client.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
@@ -388,8 +389,11 @@ func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, 
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD))
 	if serviceMonitorCRD {
 		builder = builder.WithObjects(&apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: serviceMonitorCRDName},
+			ObjectMeta: metav1.ObjectMeta{Name: consts.ServiceMonitorCRDName},
 		})
+	}
+	for _, f := range funcs {
+		builder = builder.WithInterceptorFuncs(f)
 	}
 	k8sClient := builder.Build()
 	s, err := NewStateDCGMExporter(k8sClient, "test-operator", scheme, dcgmExporterManifestDir)
@@ -400,7 +404,16 @@ func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, 
 // TestDCGMExporterSyncWithoutServiceMonitorCRD covers the default install, where the
 // ServiceMonitor is disabled and the Prometheus Operator CRDs may not exist.
 func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
-	s, _ := newTestDCGMExporterSyncState(t, false)
+	// Without the CRD, reading a ServiceMonitor would repeat API discovery on every reconcile.
+	s, _ := newTestDCGMExporterSyncState(t, false, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			_, typed := obj.(*promv1.ServiceMonitor)
+			if typed || obj.GetObjectKind().GroupVersionKind().Kind == "ServiceMonitor" {
+				t.Errorf("read ServiceMonitor %s without its CRD", key)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
 	})
@@ -409,9 +422,19 @@ func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping
-// removes the Operator's monitor and keeps one managed by the user.
+// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping, or removing
+// the serviceMonitor block, removes the Operator's monitor and keeps one managed by the user.
 func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
+	disable := map[string]func(*nvidiav1.DCGMExporterSpec){
+		"disabled":      func(spec *nvidiav1.DCGMExporterSpec) { spec.ServiceMonitor.Enabled = new(false) },
+		"block removed": func(spec *nvidiav1.DCGMExporterSpec) { spec.ServiceMonitor = nil },
+	}
+	for name, turnOff := range disable {
+		t.Run(name, func(t *testing.T) { testRemovesDisabledServiceMonitor(t, turnOff) })
+	}
+}
+
+func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGMExporterSpec)) {
 	const namespace = "test-operator"
 	const name = "nvidia-dcgm-exporter-dra"
 
@@ -435,7 +458,7 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	require.True(t, metav1.IsControlledBy(owned, cr))
 
 	// Leave the exporter running and disable only the ServiceMonitor.
-	cr.Spec.DCGMExporter.ServiceMonitor.Enabled = new(false)
+	turnOff(cr.Spec.DCGMExporter)
 	_, err = s.Sync(ctx, cr, catalog)
 	require.NoError(t, err)
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &promv1.ServiceMonitor{})))
@@ -456,6 +479,47 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	remaining := &promv1.ServiceMonitor{}
 	require.NoError(t, k8sClient.Get(ctx, key, remaining))
 	assert.Equal(t, manual, remaining)
+}
+
+// TestDCGMExporterServiceMonitorDeleteError checks that a failed delete keeps the state
+// NotReady, and that a conflict, which means the monitor was replaced, is not an error.
+func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
+	gr := schema.GroupResource{Group: "monitoring.coreos.com", Resource: "servicemonitors"}
+	testCases := map[string]struct {
+		deleteErr error
+		wantErr   string
+	}{
+		"failed delete":    {deleteErr: apierrors.NewInternalError(assert.AnError), wantErr: "failed to remove disabled dcgm-exporter ServiceMonitor"},
+		"replaced monitor": {deleteErr: apierrors.NewConflict(gr, "nvidia-dcgm-exporter-dra", assert.AnError)},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestDCGMExporterSyncState(t, true, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && obj.GetObjectKind().GroupVersionKind().Kind == "ServiceMonitor" {
+						return tc.deleteErr
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+				ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+			})
+			cr.UID = "exporter-owner"
+			_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			cr.Spec.DCGMExporter.ServiceMonitor.Enabled = new(false)
+			syncState, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, SyncState(SyncStateNotReady), syncState)
+		})
+	}
 }
 
 func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
