@@ -217,6 +217,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
+		ServiceMonitorName:           dcgmExporterServiceMonitorName,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
