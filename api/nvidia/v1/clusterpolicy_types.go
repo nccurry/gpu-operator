@@ -1058,7 +1058,8 @@ type DCGMExporterSpec struct {
 
 	// Optional: List of arguments. The reconcile fails if an arg sets a setting the Operator
 	// manages: --address or -a always, --hpc-job-mapping-dir while hpcJobMapping is enabled,
-	// and --config-file with DCGM Exporter 4.10 or later.
+	// and with DCGM Exporter 4.10 or later --config-file, and --web-config-file while webConfig
+	// is set.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Arguments"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
@@ -1071,8 +1072,9 @@ type DCGMExporterSpec struct {
 
 	// Optional: List of environment variables. They override the Operator's exporter settings,
 	// except that the Operator ignores DCGM_EXPORTER_LISTEN, ignores DCGM_HPC_JOB_MAPPING_DIR
-	// while hpcJobMapping is enabled, and with DCGM Exporter 4.10 or later fails the reconcile
-	// on DCGM_EXPORTER_CONFIG_FILE.
+	// while hpcJobMapping is enabled, and with DCGM Exporter 4.10 or later ignores
+	// DCGM_EXPORTER_WEB_CONFIG_FILE while webConfig is set and fails the reconcile on
+	// DCGM_EXPORTER_CONFIG_FILE.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Environment Variables"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
