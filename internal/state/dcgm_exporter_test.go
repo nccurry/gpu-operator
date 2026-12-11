@@ -707,6 +707,8 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 		hostNetwork bool
 		wantLegacy  bool
 	}{
+		"4.8":                      {version: "4.8.4", wantLegacy: true},
+		"4.8 paired":               {version: "4.6.0-4.8.3-ubuntu22.04", wantLegacy: true},
 		"4.9":                      {version: "4.9.0", wantLegacy: true},
 		"4.9 on the host network":  {version: "4.9.0", hostNetwork: true, wantLegacy: true},
 		"4.10":                     {version: "4.10.0"},
