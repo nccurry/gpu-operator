@@ -342,6 +342,9 @@ dcgmExporter:
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
+  # The tag selects the exporter mode: below 4.10 uses env vars and /health on 9400; anything
+  # else (4.10+, digests, custom tags) uses the generated config and /healthz, /readyz on 9401.
+  # Pin 4.9 or older by its release tag, not a digest.
   version: 4.10.0
   imagePullPolicy: IfNotPresent
   # Env vars override the Operator's exporter settings, except the ones that the Service,

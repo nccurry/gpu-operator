@@ -462,7 +462,10 @@ spec:
                       queryable and should be preserved when modifying objects.
                     type: object
                   args:
-                    description: 'Optional: List of arguments'
+                    description: |-
+                      Optional: List of arguments. The reconcile fails if an arg sets a setting the Operator
+                      manages: --address or -a always, --hpc-job-mapping-dir while hpcJobMapping is enabled,
+                      and --config-file with DCGM Exporter 4.10 or later.
                     items:
                       type: string
                     type: array
@@ -492,7 +495,11 @@ spec:
                       through operator is enabled
                     type: boolean
                   env:
-                    description: 'Optional: List of environment variables'
+                    description: |-
+                      Optional: List of environment variables. They override the Operator's exporter settings,
+                      except that the Operator ignores DCGM_EXPORTER_LISTEN, ignores DCGM_HPC_JOB_MAPPING_DIR
+                      while hpcJobMapping is enabled, and with DCGM Exporter 4.10 or later fails the reconcile
+                      on DCGM_EXPORTER_CONFIG_FILE.
                     items:
                       description: EnvVar represents an environment variable present
                         in a Container.
@@ -809,7 +816,11 @@ spec:
                         type: string
                     type: object
                   version:
-                    description: NVIDIA DCGM Exporter image tag
+                    description: |-
+                      NVIDIA DCGM Exporter image tag. The Operator reads the exporter version from the tag: a
+                      release below 4.10 is configured with env vars and probed at /health on port 9400; any
+                      other tag, including a digest or a custom tag, gets the generated config file and the
+                      health listener on port 9401. Pin DCGM Exporter 4.9 or older by its release tag.
                     type: string
                 type: object
               draDriver:
