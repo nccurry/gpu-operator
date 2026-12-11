@@ -112,6 +112,7 @@ type dcgmExporterRenderData struct {
 	MetricsConfigKey             string
 	MetricsConfigOldPath         string
 	ServiceMonitorEnabled        bool
+	ServiceMonitorName           string
 	PodResourcesDir              string
 	ServiceAnnotations           map[string]string
 	ServiceType                  string

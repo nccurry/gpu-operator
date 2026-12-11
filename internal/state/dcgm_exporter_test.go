@@ -481,6 +481,32 @@ func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGM
 	assert.Equal(t, manual, remaining)
 }
 
+// TestDCGMExporterDisabledRemovesServiceMonitor checks that turning the whole exporter off
+// removes its ServiceMonitor. The test RESTMapper knows only ServiceMonitor, so the other
+// state objects are not checked here.
+func TestDCGMExporterDisabledRemovesServiceMonitor(t *testing.T) {
+	s, k8sClient := newTestDCGMExporterSyncState(t, true)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository:     "nvcr.io/nvidia/k8s",
+		Image:          "dcgm-exporter",
+		Version:        "4.9.0",
+		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+	})
+	cr.UID = "exporter-owner"
+	ctx := t.Context()
+	catalog := draSupportedCatalog()
+	key := client.ObjectKey{Namespace: "test-operator", Name: "nvidia-dcgm-exporter-dra"}
+
+	_, err := s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, key, &promv1.ServiceMonitor{}))
+
+	cr.Spec.DCGMExporter.Enabled = new(false)
+	_, err = s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	assert.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &promv1.ServiceMonitor{})))
+}
+
 // TestDCGMExporterServiceMonitorDeleteError checks that a failed delete keeps the state
 // NotReady, and that a conflict, which means the monitor was replaced, is not an error.
 func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
