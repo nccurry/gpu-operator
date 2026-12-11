@@ -65,6 +65,15 @@ func TestRenderConfig(t *testing.T) {
 				}}
 			},
 		},
+		"pod labels on in env get an allowlist": {
+			spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{{Name: PodLabelsEnvName, Value: "true"}}},
+			update: func(config map[string]any) {
+				config["sources"] = map[string]any{"kubernetes": map[string]any{
+					"pod_uid":    false,
+					"pod_labels": map[string]any{"enabled": false, "allow": []any{".*"}},
+				}}
+			},
+		},
 		"pod labels with an allowlist": {
 			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: new(true), PodLabelAllowlistRegex: []string{"^app$", "^team$"}},
 			update: func(config map[string]any) {
