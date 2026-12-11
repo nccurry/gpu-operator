@@ -50,7 +50,6 @@ const (
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 	dcgmExporterServiceMonitorName    = "nvidia-dcgm-exporter-dra"
-	serviceMonitorCRDName             = "servicemonitors.monitoring.coreos.com"
 )
 
 var serviceMonitorGVK = schema.GroupVersionKind{
@@ -117,7 +116,7 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 	// The cache watches this CRD by name. Asking for an unserved kind instead would repeat
 	// API discovery on every reconcile of a cluster without the Prometheus Operator.
 	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := s.client.Get(ctx, client.ObjectKey{Name: serviceMonitorCRDName}, crd); err != nil {
+	if err := s.client.Get(ctx, client.ObjectKey{Name: consts.ServiceMonitorCRDName}, crd); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
