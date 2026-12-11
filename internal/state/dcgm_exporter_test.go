@@ -44,6 +44,7 @@ import (
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
@@ -391,6 +392,92 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm-exporter-dra", sm.GetName())
 }
 
+// newTestDCGMExporterSyncState returns the exporter state with a client that can store
+// every object it renders, for tests that call Sync.
+func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, client.Client) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, resourcev1.AddToScheme,
+		nvidiav1alpha1.AddToScheme, promv1.AddToScheme, apiextensionsv1.AddToScheme,
+	} {
+		require.NoError(t, add(scheme))
+	}
+	builder := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD))
+	if serviceMonitorCRD {
+		builder = builder.WithObjects(&apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: serviceMonitorCRDName},
+		})
+	}
+	k8sClient := builder.Build()
+	s, err := NewStateDCGMExporter(k8sClient, "test-operator", scheme, dcgmExporterManifestDir)
+	require.NoError(t, err)
+	return s, k8sClient
+}
+
+// TestDCGMExporterSyncWithoutServiceMonitorCRD covers the default install, where the
+// ServiceMonitor is disabled and the Prometheus Operator CRDs may not exist.
+func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
+	s, _ := newTestDCGMExporterSyncState(t, false)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+	})
+
+	_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+	require.NoError(t, err)
+}
+
+// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping
+// removes the Operator's monitor and keeps one managed by the user.
+func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
+	const namespace = "test-operator"
+	const name = "nvidia-dcgm-exporter-dra"
+
+	s, k8sClient := newTestDCGMExporterSyncState(t, true)
+
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository:     "nvcr.io/nvidia/k8s",
+		Image:          "dcgm-exporter",
+		Version:        "4.9.0",
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)}},
+	})
+	cr.UID = "exporter-owner"
+	ctx := t.Context()
+	catalog := draSupportedCatalog()
+
+	_, err := s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	key := client.ObjectKey{Namespace: namespace, Name: name}
+	owned := &promv1.ServiceMonitor{}
+	require.NoError(t, k8sClient.Get(ctx, key, owned))
+	require.True(t, metav1.IsControlledBy(owned, cr))
+
+	// Leave the exporter running and disable only the ServiceMonitor.
+	cr.Spec.DCGMExporter.ServiceMonitor.Enabled = new(false)
+	_, err = s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &promv1.ServiceMonitor{})))
+	require.NoError(t, k8sClient.Get(ctx, key, &appsv1.DaemonSet{}))
+
+	// A manually managed monitor with the same name is left alone on later reconciles,
+	// even when it carries the state label: only the controller reference makes it ours.
+	manual := &promv1.ServiceMonitor{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: namespace,
+			Labels: map[string]string{consts.StateLabel: s.Name()},
+		},
+		Spec: owned.Spec,
+	}
+	require.NoError(t, k8sClient.Create(ctx, manual))
+	_, err = s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	remaining := &promv1.ServiceMonitor{}
+	require.NoError(t, k8sClient.Get(ctx, key, remaining))
+	assert.Equal(t, manual, remaining)
+}
+
 func TestDCGMExporterServiceMonitorEndpoint(t *testing.T) {
 	s := newTestDCGMExporterState(t, true)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -723,7 +810,7 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 
 			scheme := runtime.NewScheme()
 			for _, add := range []func(*runtime.Scheme) error{
-				appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, resourcev1.AddToScheme, nvidiav1alpha1.AddToScheme,
+				appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, resourcev1.AddToScheme, nvidiav1alpha1.AddToScheme, apiextensionsv1.AddToScheme,
 			} {
 				require.NoError(t, add(scheme))
 			}
