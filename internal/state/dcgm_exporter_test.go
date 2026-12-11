@@ -171,9 +171,18 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	require.NotNil(t, vol.ConfigMap)
 	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
 	assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, vol.ConfigMap.Items)
-	assert.Contains(t, ds.Spec.Template.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
-	}, "the ConfigMap key is projected into its parent directory without subPath")
+	var mounts []corev1.VolumeMount
+	for _, mount := range ds.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if mount.Name == "metrics-config" {
+			mounts = append(mounts, mount)
+		}
+	}
+	assert.Equal(t, []corev1.VolumeMount{
+		// Without subPath, so the kubelet updates the CSV when the ConfigMap changes.
+		{Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics"},
+		// The old path, so args that still name it keep working.
+		{Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/dcgm-metrics.csv", SubPath: "dcgm-metrics.csv"},
+	}, mounts)
 }
 
 func TestDCGMExporterOldCollectorsPath(t *testing.T) {

@@ -134,7 +134,7 @@ const (
 	// UseHostMOFEDEnvName indicates if MOFED driver is pre-installed on the host
 	UseHostMOFEDEnvName = "USE_HOST_MOFED"
 	// MetricsConfigFileName indicates custom dcgm metrics file name
-	MetricsConfigFileName = "dcgm-metrics.csv"
+	MetricsConfigFileName = consts.DCGMExporterMetricsConfigKey
 	// NvidiaAnnotationHashKey indicates annotation name for last applied hash by gpu-operator
 	NvidiaAnnotationHashKey = "nvidia.com/last-applied-hash"
 	// NvidiaDisableRequireEnvName is the env name to disable default cuda constraints
@@ -1757,11 +1757,16 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
+	// Set when a custom metrics ConfigMap is mounted; the user env loop below uses it to
+	// rewrite the old CSV path.
+	customCollectorsPath := ""
+
 	// mount configmap for custom metrics if provided by user
-	customCollectors := ""
 	if config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
-		metricsConfigVolMount := corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterMetricsConfigDir}
-		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, metricsConfigVolMount)
+		// The directory mount reloads; the subPath mount at the old path keeps args that name it working.
+		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterMetricsConfigDir},
+			corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterOldMetricsConfigPath, SubPath: MetricsConfigFileName})
 
 		metricsConfigVolumeSource := corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -1779,8 +1784,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		metricsConfigVol := corev1.Volume{Name: "metrics-config", VolumeSource: metricsConfigVolumeSource}
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 
-		customCollectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", customCollectors)
+		customCollectorsPath = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", customCollectorsPath)
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -1797,10 +1802,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	for _, env := range config.DCGMExporter.Env {
 		value := env.Value
-		// Keep existing values working after the custom CSV moved to its own directory.
-		if customCollectors != "" && env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath {
-			value = customCollectors
-			n.logger.V(consts.LogLevelDebug).Info("Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", value)
+		// Point a DCGM_EXPORTER_COLLECTORS that still names the old CSV path at the reloading mount.
+		if customCollectorsPath != "" && env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath {
+			value = customCollectorsPath
+			n.logger.V(consts.LogLevelDebug).Info("Rewriting DCGM_EXPORTER_COLLECTORS to the reloading custom metrics path", "from", env.Value, "to", value)
 		}
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, value)
 	}

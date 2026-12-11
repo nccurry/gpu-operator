@@ -75,9 +75,15 @@ const (
 	// MinimumGDSVersionForOpenRM indicates the minimum GDS version that is supported only with OpenRM driver
 	MinimumGDSVersionForOpenRM = "v2.17.5"
 
-	// DCGMExporterMetricsConfigDir indicates the directory where the exporter reads custom collector CSVs
+	// DCGMExporterMetricsConfigDir is where the Operator mounts the custom metrics ConfigMap in
+	// the exporter container. It is a directory mount without subPath, so the kubelet updates
+	// the CSV when the ConfigMap changes and the exporter can reload it.
 	DCGMExporterMetricsConfigDir = "/etc/dcgm-exporter/operator/metrics"
-	// DCGMExporterOldMetricsConfigPath indicates where the custom collector CSV was mounted before
-	// DCGMExporterMetricsConfigDir; user env values that still name it are rewritten
+	// DCGMExporterMetricsConfigKey is the ConfigMap key, and the file name, of the custom metrics CSV.
+	DCGMExporterMetricsConfigKey = "dcgm-metrics.csv"
+	// DCGMExporterOldMetricsConfigPath is the custom metrics CSV path used before the ConfigMap
+	// moved to DCGMExporterMetricsConfigDir. The Operator still mounts the CSV there with
+	// subPath, which the kubelet never updates, so args that name this path keep working. A user
+	// DCGM_EXPORTER_COLLECTORS with this value is rewritten to the new path so that it reloads.
 	DCGMExporterOldMetricsConfigPath = "/etc/dcgm-exporter/dcgm-metrics.csv"
 )

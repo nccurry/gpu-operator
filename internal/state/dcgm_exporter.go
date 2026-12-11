@@ -41,7 +41,6 @@ const (
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
 	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
-	dcgmExporterCustomCollectorsKey   = "dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 )
@@ -85,16 +84,16 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		metricsConfigName = spec.MetricsConfig.Name
-		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
+		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, consts.DCGMExporterMetricsConfigKey)
 
-		// Keep existing values working after the custom CSV moved to its own directory.
-		// Work on a copy so the cached CR is not changed.
+		// Point a DCGM_EXPORTER_COLLECTORS that still names the old CSV path at the reloading
+		// mount. Work on a copy so the cached CR is not changed.
 		spec = spec.DeepCopy()
 		for i, env := range spec.Env {
 			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
 				spec.Env[i].Value = collectors
 				log.FromContext(ctx).V(consts.LogLevelDebug).Info(
-					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", collectors)
+					"Rewriting DCGM_EXPORTER_COLLECTORS to the reloading custom metrics path", "from", env.Value, "to", collectors)
 			}
 		}
 	}
@@ -151,7 +150,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
-		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
+		MetricsConfigDir:             consts.DCGMExporterMetricsConfigDir,
+		MetricsConfigKey:             consts.DCGMExporterMetricsConfigKey,
+		MetricsConfigOldPath:         consts.DCGMExporterOldMetricsConfigPath,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceAnnotations:           serviceAnnotations,
