@@ -48,10 +48,11 @@ daemonsets:
     effect: NoSchedule
   # updateStrategy controls operand rollouts. The NVIDIA driver always uses OnDelete.
   updateStrategy: "RollingUpdate"
-  # maxUnavailable is a count ("1") or a percentage ("25%"). Leave it empty to keep each
-  # DaemonSet's default: 100% for the GPUCluster DRA kubelet plugin and validator, and 1 for
-  # the others. Upgrades with --reuse-values keep the former default "1", which rolls the DRA
-  # plugin and validator one Pod at a time; clear it to keep their default.
+  # maxUnavailable is a positive count ("1") or a percentage from 1% to 100% ("25%"); other
+  # values fail the reconcile. Leave it empty to keep each DaemonSet's default: 100% for the
+  # GPUCluster DRA kubelet plugin and validator, and 1 for the others. Upgrades with
+  # --reuse-values keep the former default "1", which rolls the DRA plugin and validator one
+  # Pod at a time; clear it to keep their default.
   rollingUpdate:
     maxUnavailable: ""
   # podSecurityContext sets the Pod-level security context of every operand DaemonSet.

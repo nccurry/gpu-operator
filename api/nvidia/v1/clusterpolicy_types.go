@@ -1426,8 +1426,8 @@ type KernelModuleConfigSpec struct {
 // RollingUpdateSpec defines configuration for the rolling update of all DaemonSet pods
 type RollingUpdateSpec struct {
 	// MaxUnavailable is the most Pods of each DaemonSet that can be unavailable during a
-	// rolling update, as a count ("1") or a percentage ("25%"). When empty, each DaemonSet
-	// keeps its own default.
+	// rolling update: a positive count ("1") or a percentage from 1% to 100% ("25%"). Other
+	// values fail the reconcile. When empty, each DaemonSet keeps its own default.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Maximum number or percentage of unavailable DaemonSet pods during a rollout"

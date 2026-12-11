@@ -416,8 +416,8 @@ spec:
                       maxUnavailable:
                         description: |-
                           MaxUnavailable is the most Pods of each DaemonSet that can be unavailable during a
-                          rolling update, as a count ("1") or a percentage ("25%"). When empty, each DaemonSet
-                          keeps its own default.
+                          rolling update: a positive count ("1") or a percentage from 1% to 100% ("25%"). Other
+                          values fail the reconcile. When empty, each DaemonSet keeps its own default.
                         type: string
                     type: object
                   tolerations:
