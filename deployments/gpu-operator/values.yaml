@@ -342,6 +342,11 @@ dcgmExporter:
   image: dcgm-exporter
   version: 4.10.0
   imagePullPolicy: IfNotPresent
+  # Env vars override the Operator's exporter settings, except the ones that the Service,
+  # probes and mounts depend on. The Operator drops DCGM_EXPORTER_LISTEN, and
+  # DCGM_HPC_JOB_MAPPING_DIR while hpcJobMapping is enabled. From 4.10 it refuses
+  # DCGM_EXPORTER_CONFIG_FILE with an error. It also refuses the matching args: --address,
+  # --hpc-job-mapping-dir while hpcJobMapping is enabled, and from 4.10 --config-file.
   env: []
   resources: {}
   hostPID: false

@@ -484,7 +484,7 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 		n.logger.V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", image)
 	}
 
-	if err := dcgmexporter.CheckArgs(config.DCGMExporter.Args); err != nil {
+	if err := dcgmexporter.CheckManaged(&config.DCGMExporter, false); err != nil {
 		return gpuv1.NotReady, err
 	}
 	uid, err := dcgmexporter.CheckConfigMapOwner(n.ctx, n.client, obj.Namespace, n.singleton)
@@ -1820,16 +1820,18 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	exporter := &obj.Spec.Template.Spec.Containers[0]
 	settings := dcgmexporter.Resolve(&config.DCGMExporter, dcgmExporterRenderOptions(config))
 	legacy := dcgmexporter.IsLegacyImage(image)
+	if err := dcgmexporter.CheckManaged(&config.DCGMExporter, legacy); err != nil {
+		return err
+	}
 	operatorEnv := settings.Env()
-	userEnv := config.DCGMExporter.Env
 	if !legacy {
 		// Env vars override the generated config file, so set only the node name.
 		operatorEnv = []corev1.EnvVar{dcgmexporter.NodeNameEnv()}
-		var dropped []string
-		if userEnv, dropped = dcgmexporter.DropManagedEnv(userEnv); len(dropped) > 0 {
-			// Debug level: this repeats on every reconcile while the values stay in the CR.
-			n.logger.V(consts.LogLevelDebug).Info("Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
-		}
+	}
+	userEnv, dropped := dcgmexporter.DropManagedEnv(&config.DCGMExporter, legacy)
+	if len(dropped) > 0 {
+		// Debug level: this repeats on every reconcile while the values stay in the CR.
+		n.logger.V(consts.LogLevelDebug).Info("Ignoring dcgm-exporter env vars that the Operator manages", "names", dropped)
 	}
 	for _, env := range operatorEnv {
 		setContainerEnvVar(exporter, env)

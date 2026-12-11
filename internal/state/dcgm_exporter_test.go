@@ -298,10 +298,15 @@ func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
 		env     []nvidiav1.EnvVar
 		want    []corev1.EnvVar
 	}{
-		"template variable": {
-			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
-			want: []corev1.EnvVar{kubernetes, collectors, nodeName, dra,
-				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+		// The Service and probes use the Operator's listener, so the user's is dropped.
+		"managed variable": {
+			env:  []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra},
+		},
+		"HPC directory while HPC job mapping is off": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"}},
 		},
 		"variable set from a field reference": {
 			env: []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
@@ -532,6 +537,7 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 					{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
 					{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
 					{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"},
+					{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
 				},
 			})
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
@@ -552,7 +558,10 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				require.Nil(t, configMap)
 				require.Equal(t, "nvidia-dcgm-dra:5555", env["DCGM_REMOTE_HOSTENGINE_INFO"])
 				require.Equal(t, "true", env["KUBERNETES_ENABLE_DRA"])
-				require.Equal(t, ":9500", env["DCGM_EXPORTER_LISTEN"])
+				// The Operator manages the listener and, while HPC job mapping is on, the HPC
+				// directory; the config file env var passes through before 4.10.
+				require.Equal(t, ":9400", env["DCGM_EXPORTER_LISTEN"])
+				require.Equal(t, nvidiav1.DefaultDCGMJobMappingDir, env["DCGM_HPC_JOB_MAPPING_DIR"])
 				require.Equal(t, "/custom.yaml", env[dcgmexporter.ConfigFileEnvName])
 				require.NotContains(t, ds.Spec.Template.Annotations, dcgmexporter.ConfigHashAnnotation)
 				require.Equal(t, []corev1.ContainerPort{{Name: "metrics", ContainerPort: 9400}}, container.Ports)
@@ -612,7 +621,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		version  string
 		owned    bool
 		existing bool
+		hpc      bool
 		args     []string
+		env      []nvidiav1.EnvVar
 		wantErr  string
 		// want is the ConfigMap left afterwards: generated, unchanged or absent.
 		want string
@@ -621,6 +632,27 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		"4.10 refuses a user ConfigMap": {version: "4.10.0", existing: true, wantErr: "already exists and is not controlled", want: "unchanged"},
 		"4.10 refuses a listen arg": {
 			version: "4.10.0", args: []string{"-a", ":9600"}, wantErr: `remove the dcgm-exporter arg "-a"`, want: "absent",
+		},
+		"4.10 refuses a config file env var": {
+			version: "4.10.0", env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"}},
+			wantErr: "remove the dcgm-exporter env var DCGM_EXPORTER_CONFIG_FILE", want: "absent",
+		},
+		"4.10 refuses an HPC directory arg while HPC job mapping is on": {
+			version: "4.10.0", hpc: true, args: []string{"--hpc-job-mapping-dir", "/custom/hpc"},
+			wantErr: `remove the dcgm-exporter arg "--hpc-job-mapping-dir"`, want: "absent",
+		},
+		"4.9 refuses a listen arg": {
+			version: "4.9.0", args: []string{"--address=:9600"}, wantErr: `remove the dcgm-exporter arg "--address=:9600"`, want: "absent",
+		},
+		"4.9 refuses an HPC directory arg while HPC job mapping is on": {
+			version: "4.9.0", hpc: true, args: []string{"--hpc-job-mapping-dir", "/custom/hpc"},
+			wantErr: `remove the dcgm-exporter arg "--hpc-job-mapping-dir"`, want: "absent",
+		},
+		"4.9 passes an HPC directory arg through while HPC job mapping is off": {
+			version: "4.9.0", args: []string{"--hpc-job-mapping-dir", "/custom/hpc"}, want: "absent",
+		},
+		"4.9 passes a config file env var through": {
+			version: "4.9.0", env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"}}, want: "absent",
 		},
 		"4.10 updates an owned one only if its UID is unchanged": {
 			version: "4.10.0", existing: true, owned: true, want: "generated",
@@ -634,7 +666,8 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 				Enabled: new(!test.disabled), Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: test.version,
-				Args: test.args,
+				Args: test.args, Env: test.env,
+				HPCJobMapping: &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
 			})
 			cr.UID = "gpu-cluster-uid"
 
