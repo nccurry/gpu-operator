@@ -150,11 +150,12 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
-	opts := dcgmexporter.Options{DRA: true}
+	opts := dcgmexporter.Options{EnableDRA: true}
 	if dcgmEnabled(cr) {
-		opts.HostEngine = dcgmRemoteHostEngine
+		opts.RemoteHostEngine = dcgmRemoteHostEngine
 	}
 	settings := dcgmexporter.Resolve(spec, opts)
+	env := settings.MergeUserEnv(settings.Env(), spec.Env, log.FromContext(ctx))
 
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil {
@@ -195,7 +196,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		Env:                          settings.MergeUserEnv(settings.Env(), spec.Env, log.FromContext(ctx)),
+		Env:                          env,
 		HPCJobMappingDir:             settings.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),

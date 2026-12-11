@@ -124,12 +124,6 @@ const (
 	DCGMExporterConfigMapDataEnvName = "DCGM_EXPORTER_CONFIGMAP_DATA"
 	// DCGMExporterUndefinedConfigMapData is the exporter default meaning no ConfigMap is read
 	DCGMExporterUndefinedConfigMapData = "none"
-	// DCGMExporterPodLabelsEnvName is the env name enabling pod labels on metrics
-	DCGMExporterPodLabelsEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
-	// DCGMExporterPodUIDEnvName is the env name enabling the pod UID label on metrics
-	DCGMExporterPodUIDEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
-	// DCGMExporterPodLabelAllowlistEnvName is the env name holding the exported pod label allowlist
-	DCGMExporterPodLabelAllowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
 	// GPUDirectRDMAEnabledEnvName indicates if GPU direct RDMA is enabled through GPU operator
 	GPUDirectRDMAEnabledEnvName = "GPU_DIRECT_RDMA_ENABLED"
 	// UseHostMOFEDEnvName indicates if MOFED driver is pre-installed on the host
@@ -1686,10 +1680,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Containers[0].Args = config.DCGMExporter.Args
 	}
 
-	// check if DCGM hostengine is enabled as a separate Pod and setup env accordingly
+	// Point the exporter at the standalone DCGM hostengine when the Operator runs one.
 	exporterOptions := dcgmexporter.Options{}
 	if config.DCGM.IsEnabled() {
-		exporterOptions.HostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
+		exporterOptions.RemoteHostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	} else {
 		// case for DCGM running on the host itself(DGX BaseOS)
 		remoteEngine := getContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName)
@@ -1714,13 +1708,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.HostPID = true
 	}
 
-	// configure HPC job mapping if enabled
-	if config.DCGMExporter.IsHPCJobMappingEnabled() {
-		jobMappingDir := config.DCGMExporter.GetHPCJobMappingDirectory()
-		if jobMappingDir == "" {
-			jobMappingDir = gpuv1.DefaultDCGMJobMappingDir
-		}
+	settings := dcgmexporter.Resolve(&config.DCGMExporter, exporterOptions)
 
+	// configure HPC job mapping if enabled
+	if jobMappingDir := settings.HPCJobMappingDir; jobMappingDir != "" {
 		// add volumeMount to main container
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
 		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, jobMappingVolMount)
@@ -1778,26 +1769,11 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	// Set the operator's variables over any the template has, then merge in the user's.
+	// The asset sets no exporter env, so the Operator's and the user's variables are the whole list.
 	exporter := &obj.Spec.Template.Spec.Containers[0]
-	settings := dcgmexporter.Resolve(&config.DCGMExporter, exporterOptions)
-	for _, env := range settings.Env() {
-		setContainerEnvVar(exporter, env)
-	}
-	exporter.Env = settings.MergeUserEnv(exporter.Env, config.DCGMExporter.Env, n.logger)
+	exporter.Env = settings.MergeUserEnv(settings.Env(), config.DCGMExporter.Env, n.logger)
 
 	return nil
-}
-
-// setContainerEnvVar replaces the container's variable of the same name, or appends env.
-func setContainerEnvVar(c *corev1.Container, env corev1.EnvVar) {
-	for i := range c.Env {
-		if c.Env[i].Name == env.Name {
-			c.Env[i] = env
-			return
-		}
-	}
-	c.Env = append(c.Env, env)
 }
 
 // dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes
@@ -1821,11 +1797,8 @@ func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
 // on pod metadata enrichment.
 func dcgmExporterEnvEnablesPodMetadata(envs []gpuv1.EnvVar) bool {
 	for _, env := range envs {
-		if env.Name == DCGMExporterPodLabelsEnvName || env.Name == DCGMExporterPodUIDEnvName {
-			// Parse the value as the exporter does, so this agrees with EffectivePodLabelAllowlist.
-			if enabled, err := strconv.ParseBool(env.Value); err == nil && enabled {
-				return true
-			}
+		if (env.Name == dcgmexporter.PodLabelsEnvName || env.Name == dcgmexporter.PodUIDEnvName) && dcgmexporter.EnvEnabled(env.Value) {
+			return true
 		}
 	}
 	return false

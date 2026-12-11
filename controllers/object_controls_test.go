@@ -1835,6 +1835,8 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	switch testCase {
 	case "default":
 		output["env"] = map[string]string{}
+		// The asset sets no env, so these are exactly the Operator's variables.
+		output["envNames"] = []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_KUBERNETES", "DCGM_EXPORTER_COLLECTORS", "NODE_NAME", "DCGM_REMOTE_HOSTENGINE_INFO"}
 	case "standalone-dcgm":
 		output["env"] = map[string]string{
 			"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
@@ -1933,6 +1935,13 @@ func TestDCGMExporter(t *testing.T) {
 			}
 			for key, value := range tc.output["env"].(map[string]string) {
 				require.Equal(t, value, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], key), "unexpected value for env var %s on daemonset nvidia-dcgm-exporter", key)
+			}
+			if wantNames, ok := tc.output["envNames"].([]string); ok {
+				var names []string
+				for _, env := range ds.Spec.Template.Spec.Containers[0].Env {
+					names = append(names, env.Name)
+				}
+				require.Equal(t, wantNames, names)
 			}
 
 			// A slow start gets up to 5 minutes before the liveness probe applies.

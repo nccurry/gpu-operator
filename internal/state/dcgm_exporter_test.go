@@ -291,7 +291,7 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", vol.HostPath.Path)
 }
 
-func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
+func TestDCGMExporterUserEnvOverridesOperatorEnv(t *testing.T) {
 	listen := corev1.EnvVar{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"}
 	kubernetes := corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}
 	collectors := corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"}
@@ -304,7 +304,7 @@ func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
 		env  []nvidiav1.EnvVar
 		want []corev1.EnvVar
 	}{
-		"template variable": {
+		"operator variable": {
 			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
 			want: []corev1.EnvVar{kubernetes, collectors, nodeName, dra,
 				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},

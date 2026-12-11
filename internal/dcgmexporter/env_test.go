@@ -55,7 +55,7 @@ func TestEnv(t *testing.T) {
 				EnablePodLabels: &enabled,
 				EnablePodUID:    &enabled,
 			},
-			opts: Options{HostEngine: "nvidia-dcgm:5555", DRA: true},
+			opts: Options{RemoteHostEngine: "nvidia-dcgm:5555", EnableDRA: true},
 			want: []corev1.EnvVar{listen, kubernetes, collectors(DefaultCollectors), nodeName,
 				{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: gpuv1.DefaultDCGMJobMappingDir},
@@ -108,6 +108,18 @@ func TestMergeUserEnv(t *testing.T) {
 				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv"},
 			},
 		},
+		"a name the user sets twice keeps the last entry": {
+			userEnv: []gpuv1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
+			},
+			want: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/operator.csv"},
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
+			},
+		},
 		"the former path is kept without a custom CSV": {
 			userEnv: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
 			want: []corev1.EnvVar{
@@ -122,6 +134,66 @@ func TestMergeUserEnv(t *testing.T) {
 			s := Resolve(&tc.spec, Options{})
 			env := append([]corev1.EnvVar{}, operatorEnv...)
 			assert.Equal(t, tc.want, s.MergeUserEnv(env, tc.userEnv, logr.Discard()))
+		})
+	}
+}
+
+func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
+	podLabelsEnv := func(value string) gpuv1.EnvVar {
+		return gpuv1.EnvVar{Name: PodLabelsEnvName, Value: value}
+	}
+	allowlistEnv := gpuv1.EnvVar{Name: PodLabelAllowlistEnvName, Value: "^app$"}
+	enabled := true
+
+	testCases := map[string]struct {
+		spec gpuv1.DCGMExporterSpec
+		want []string
+	}{
+		"pod labels off": {
+			spec: gpuv1.DCGMExporterSpec{},
+			want: nil,
+		},
+		"pod labels on with an allowlist": {
+			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, PodLabelAllowlistRegex: []string{"^app$", "^team$"}},
+			want: []string{"^app$", "^team$"},
+		},
+		"pod labels on without an allowlist": {
+			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled},
+			want: []string{".*"},
+		},
+		"pod labels on in env without an allowlist": {
+			spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{podLabelsEnv("true")}},
+			want: []string{".*"},
+		},
+		"pod labels on in env as 1": {
+			spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{podLabelsEnv("1")}},
+			want: []string{".*"},
+		},
+		"pod labels env not a bool keeps the spec on": {
+			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, Env: []gpuv1.EnvVar{podLabelsEnv("yes")}},
+			want: []string{".*"},
+		},
+		"pod labels env not a bool keeps the spec off": {
+			spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{podLabelsEnv("yes")}},
+			want: nil,
+		},
+		"pod labels turned off in env": {
+			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, Env: []gpuv1.EnvVar{podLabelsEnv("false")}},
+			want: nil,
+		},
+		"allowlist set in env": {
+			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, Env: []gpuv1.EnvVar{allowlistEnv}},
+			want: nil,
+		},
+		"pod UID only": {
+			spec: gpuv1.DCGMExporterSpec{EnablePodUID: &enabled},
+			want: nil,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, podLabelAllowlist(&tc.spec))
 		})
 	}
 }
