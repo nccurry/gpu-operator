@@ -56,8 +56,9 @@ var serviceMonitorGVK = schema.GroupVersionKind{
 	Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor",
 }
 
-// dcgmExporterState adds cleanup to configurableState, which only creates and updates
-// the objects it renders and so never removes one that stops being rendered.
+// dcgmExporterState deletes the exporter ServiceMonitor that this GPUCluster owns once
+// spec.dcgmExporter.serviceMonitor turns it off. configurableState only creates and updates
+// the objects it renders, so it never removes one that stops being rendered.
 type dcgmExporterState struct {
 	*configurableState
 }
@@ -89,7 +90,8 @@ func NewStateDCGMExporter(
 	}}, nil
 }
 
-// Sync applies the exporter before removing a ServiceMonitor that is no longer enabled.
+// Sync applies the rendered exporter objects, then deletes the ServiceMonitor this
+// GPUCluster owns if the spec no longer enables it.
 func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
 	syncState, err := s.configurableState.Sync(ctx, customResource, infoCatalog)
 	if err != nil {
@@ -113,8 +115,11 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 // deleteOwnedServiceMonitor deletes the exporter ServiceMonitor when this GPUCluster
 // controls it, and leaves one created by anyone else.
 func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
-	// The cache watches this CRD by name. Asking for an unserved kind instead would repeat
-	// API discovery on every reconcile of a cluster without the Prometheus Operator.
+	// This runs on every reconcile of a default install, where the ServiceMonitor is off and
+	// the Prometheus Operator may be absent. The cache watches this CRD by name, so the Get
+	// is cheap; a RESTMapper lookup like serviceMonitorCRDServed would repeat API discovery
+	// each time the kind is not served. Rendering keeps that lookup because it runs only
+	// when the user turns the ServiceMonitor on.
 	crd := &apiextensionsv1.CustomResourceDefinition{}
 	if err := s.client.Get(ctx, client.ObjectKey{Name: consts.ServiceMonitorCRDName}, crd); err != nil {
 		return client.IgnoreNotFound(err)
