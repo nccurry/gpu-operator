@@ -2033,6 +2033,11 @@ func TestTransformDCGMExporter(t *testing.T) {
 					Name:      "metrics-config",
 					ReadOnly:  true,
 					MountPath: "/etc/dcgm-exporter/operator/metrics",
+				}, {
+					Name:      "metrics-config",
+					ReadOnly:  true,
+					MountPath: "/etc/dcgm-exporter/dcgm-metrics.csv",
+					SubPath:   "dcgm-metrics.csv",
 				}},
 			}).WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
 				Name: "metrics-config",
