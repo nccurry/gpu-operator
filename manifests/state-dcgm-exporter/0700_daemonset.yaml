@@ -187,7 +187,7 @@ spec:
       {{- if .WebConfigSecretName }}
       - name: web-config
         secret:
-          secretName: {{ .WebConfigSecretName }}
+          secretName: {{ .WebConfigSecretName | quote }}
       {{- end }}
       {{- if .MetricsConfigName }}
       - name: metrics-config

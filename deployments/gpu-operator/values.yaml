@@ -373,7 +373,9 @@ dcgmExporter:
   # metrics over HTTPS. Requires exporter 4.10 or later. The Operator mounts the whole Secret
   # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there. Also set
   # serviceMonitor.scheme: https and, for a certificate from a private CA,
-  # serviceMonitor.tlsConfig.
+  # serviceMonitor.tlsConfig. Anyone who can edit the ClusterPolicy or GPUCluster can mount
+  # any Secret in the Operator namespace this way, or send one through serviceMonitor
+  # basicAuth, so limit edit access to people who may read those Secrets.
   webConfig:
     name: ""
     key: ""
