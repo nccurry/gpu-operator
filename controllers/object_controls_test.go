@@ -2061,6 +2061,11 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version: "4.10.0",
 			want:    "generated",
 		},
+		"4.10 merges exporterConfig": {
+			version:        "4.10.0",
+			exporterConfig: `{"observability":{"logs":{"format":"json"}}}`,
+			want:           "generated",
+		},
 		"4.10 on the host network": {
 			version:     "4.10.0",
 			hostNetwork: true,
@@ -2235,6 +2240,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			}
 			if test.hostNetwork {
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health: 127.0.0.1:9401")
+			}
+			if test.exporterConfig != "" {
+				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "format: json")
 			}
 
 			// The Pods would never roll to the written config if the hash came from a different one.

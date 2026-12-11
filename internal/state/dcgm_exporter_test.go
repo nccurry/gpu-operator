@@ -863,6 +863,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		want string
 	}{
 		"4.10 creates it": {version: "4.10.0", want: "generated"},
+		"4.10 merges exporterConfig": {
+			version: "4.10.0", exporterConfig: `{"observability":{"logs":{"format":"json"}}}`, want: "generated",
+		},
 		"a digest-only image warns and still gets the config": {
 			image:       "nvcr.io/nvidia/k8s/dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed",
 			wantWarning: true, want: "generated",
@@ -1004,6 +1007,15 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, stale, actual.Data)
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health")
+				if test.exporterConfig != "" {
+					require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "format: json")
+				}
+				// The Pods would never roll to the written config if the hash came from a different one.
+				ds := &appsv1.DaemonSet{}
+				require.NoError(t, k8sClient.Get(context.Background(),
+					client.ObjectKey{Namespace: namespace, Name: "nvidia-dcgm-exporter-dra"}, ds))
+				require.Equal(t, dcgmexporter.ConfigHash([]byte(actual.Data[dcgmexporter.ConfigFileName])),
+					ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 				require.True(t, metav1.IsControlledBy(actual, cr), "the GPUCluster must control the ConfigMap")
 				if test.existing {
 					require.Equal(t, types.UID("configmap-uid"), updatedUID)
