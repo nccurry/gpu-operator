@@ -73,3 +73,80 @@ func TestDeleteOwnedConfigMap(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckConfigMapOwner checks the UID the caller sets on its write for each ConfigMap
+// the check can find, and that a failed read stops the write.
+func TestCheckConfigMapOwner(t *testing.T) {
+	const namespace = "gpu-operator"
+	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owner", UID: "owner-uid"}}
+	controlled := []metav1.OwnerReference{{Name: owner.Name, UID: owner.UID, Controller: new(true)}}
+
+	tests := map[string]struct {
+		existing *corev1.ConfigMap
+		getErr   error
+		wantUID  types.UID
+		wantErr  string
+	}{
+		"absent": {wantUID: absentConfigMapUID},
+		"owned":  {existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "configmap-uid", OwnerReferences: controlled}}, wantUID: "configmap-uid"},
+		"a user's": {
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "configmap-uid"}},
+			wantErr:  "already exists and is not controlled by owner",
+		},
+		"failed read": {getErr: apierrors.NewServiceUnavailable("down"), wantErr: "down"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			builder := fake.NewClientBuilder()
+			if test.existing != nil {
+				test.existing.Name, test.existing.Namespace = ConfigMapName, namespace
+				builder = builder.WithObjects(test.existing)
+			}
+			c := builder.WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if test.getErr != nil {
+						return test.getErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+
+			uid, err := CheckConfigMapOwner(context.Background(), c, namespace, owner)
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, test.wantUID, uid)
+		})
+	}
+}
+
+// TestDeleteOwnedConfigMapErrors checks that a failed read or delete is returned, so the
+// reconcile retries instead of treating the ConfigMap as gone.
+func TestDeleteOwnedConfigMapErrors(t *testing.T) {
+	const namespace = "gpu-operator"
+	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owner", UID: "owner-uid"}}
+	existing := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: ConfigMapName, Namespace: namespace, UID: "configmap-uid",
+		OwnerReferences: []metav1.OwnerReference{{Name: owner.Name, UID: owner.UID, Controller: new(true)}},
+	}}
+	unavailable := apierrors.NewServiceUnavailable("down")
+
+	tests := map[string]interceptor.Funcs{
+		"failed read": {Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return unavailable
+		}},
+		"failed delete": {Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+			return unavailable
+		}},
+	}
+
+	for name, funcs := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithObjects(existing.DeepCopy()).WithInterceptorFuncs(funcs).Build()
+			require.ErrorIs(t, DeleteOwnedConfigMap(context.Background(), c, namespace, owner), unavailable)
+		})
+	}
+}

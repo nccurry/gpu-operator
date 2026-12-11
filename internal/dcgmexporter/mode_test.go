@@ -36,6 +36,8 @@ func TestIsLegacyImage(t *testing.T) {
 		"release with v prefix":  {image: repo + ":v4.9.0", want: true},
 		"paired distroless":      {image: repo + ":4.7.0-4.9.0-distroless", want: true},
 		"paired ubuntu":          {image: repo + ":4.4.2-4.7.0-ubuntu22.04", want: true},
+		"paired ubi":             {image: repo + ":4.2.3-4.1.1-ubi9", want: true},
+		"3.x paired":             {image: repo + ":3.3.9-3.6.1-ubuntu22.04", want: true},
 		"legacy tag and digest":  {image: repo + ":4.9.0" + digest, want: true},
 		"mirror with port":       {image: "mirror:5000/gpu/exporter:4.7.0-4.9.0-distroless", want: true},
 		"4.10 release":           {image: repo + ":4.10.0", want: false},

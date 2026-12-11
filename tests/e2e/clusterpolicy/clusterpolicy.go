@@ -288,11 +288,13 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 	elapsed := framework.WaitFor(ctx, e2eoperands.DaemonSetUpdateTimeout, description, func(g gomega.Gomega) {
 		daemonSet, err := clients.DaemonSets.GetByLabel(ctx, namespace, "app", app)
 		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to get daemonset %s", app)
-		env := daemonSet.Spec.Template.Spec.Containers[0].Env
-		if !slices.ContainsFunc(env, func(e corev1.EnvVar) bool { return e.Name == dcgmexporter.ConfigFileEnvName }) {
-			g.Expect(env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue}))
+		container := daemonSet.Spec.Template.Spec.Containers[0]
+		// Expect the mode the image needs, so a wrong mode fails instead of being checked as the other.
+		if dcgmexporter.IsLegacyImage(container.Image) {
+			g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue}))
 			return
 		}
+		g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath}))
 		configMap, err := clients.Kube.CoreV1().ConfigMaps(namespace).Get(ctx, dcgmexporter.ConfigMapName, metav1.GetOptions{})
 		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to get ConfigMap %s", dcgmexporter.ConfigMapName)
 		config := configMap.Data[dcgmexporter.ConfigFileName]

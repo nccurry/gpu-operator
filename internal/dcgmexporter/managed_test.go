@@ -57,7 +57,7 @@ func TestDropManagedEnv(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc}
-			kept, dropped := DropManagedEnv(spec, test.legacy)
+			kept, dropped := dropManagedEnv(spec, test.legacy)
 			require.Equal(t, test.wantDropped, dropped)
 			for _, e := range env {
 				require.Equal(t, !slices.Contains(test.wantDropped, e.Name), slices.Contains(names(kept), e.Name), e.Name)

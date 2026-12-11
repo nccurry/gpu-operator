@@ -43,7 +43,7 @@ spec:
         {{- end }}
         {{- if .GeneratedConfigHash }}
         # Exporter 4.10 reads its config file only at startup, so roll the Pods when it changes.
-        nvidia.com/dcgm-exporter-config-hash: {{ .GeneratedConfigHash | quote }}
+        {{ .ConfigFile.HashAnnotation }}: {{ .GeneratedConfigHash | quote }}
         {{- end }}
       {{- end }}
     spec:
@@ -95,9 +95,13 @@ spec:
         ports:
         - name: "metrics"
           containerPort: 9400
+        {{- /* Exporters before 4.10 serve /health on the metrics port. */}}
+        {{- $port := "9400" }}{{ $live := "/health" }}{{ $ready := "/health" }}{{ $host := "" }}
         {{- if .GeneratedConfig }}
-        - name: "health"
-          containerPort: 9401
+        {{- $port = .ConfigFile.HealthPortName }}{{ $live = .ConfigFile.LivenessPath }}{{ $ready = .ConfigFile.ReadinessPath }}
+        {{- if .HostNetwork }}{{ $host = "127.0.0.1" }}{{ end }}
+        - name: {{ .ConfigFile.HealthPortName | quote }}
+          containerPort: {{ .ConfigFile.HealthPort }}
         {{- end }}
         # A large metric file on a node with many GPUs can take about a minute
         # before the exporter is healthy. The startup probe allows up to 5 minutes;
@@ -105,28 +109,28 @@ spec:
         # need no initial delay.
         startupProbe:
           httpGet:
-            {{- if and .GeneratedConfig .HostNetwork }}
-            host: 127.0.0.1
+            {{- with $host }}
+            host: {{ . }}
             {{- end }}
-            port: {{ if .GeneratedConfig }}health{{ else }}9400{{ end }}
-            path: {{ if .GeneratedConfig }}/healthz{{ else }}/health{{ end }}
+            port: {{ $port }}
+            path: {{ $live }}
           periodSeconds: 5
           failureThreshold: 60
         livenessProbe:
           httpGet:
-            {{- if and .GeneratedConfig .HostNetwork }}
-            host: 127.0.0.1
+            {{- with $host }}
+            host: {{ . }}
             {{- end }}
-            port: {{ if .GeneratedConfig }}health{{ else }}9400{{ end }}
-            path: {{ if .GeneratedConfig }}/healthz{{ else }}/health{{ end }}
+            port: {{ $port }}
+            path: {{ $live }}
           periodSeconds: 5
         readinessProbe:
           httpGet:
-            {{- if and .GeneratedConfig .HostNetwork }}
-            host: 127.0.0.1
+            {{- with $host }}
+            host: {{ . }}
             {{- end }}
-            port: {{ if .GeneratedConfig }}health{{ else }}9400{{ end }}
-            path: {{ if .GeneratedConfig }}/readyz{{ else }}/health{{ end }}
+            port: {{ $port }}
+            path: {{ $ready }}
         resources:
           {{- if .DCGMExporter.Spec.Resources }}
           {{- if .DCGMExporter.Spec.Resources.Limits }}
@@ -145,12 +149,18 @@ spec:
         {{- if .GeneratedConfig }}
         - name: generated-config
           readOnly: true
-          mountPath: /etc/dcgm-exporter/operator/config
+          mountPath: {{ .ConfigFile.Directory }}
         {{- end }}
         {{- if .MetricsConfigName }}
+        # The directory mount reloads when the ConfigMap changes; the subPath mount at the old
+        # path keeps args that name it working.
         - name: metrics-config
           readOnly: true
-          mountPath: {{ .MetricsConfigMountDirectory }}
+          mountPath: {{ .MetricsConfigDir }}
+        - name: metrics-config
+          readOnly: true
+          mountPath: {{ .MetricsConfigOldPath }}
+          subPath: {{ .MetricsConfigKey }}
         {{- end }}
         {{- if .HPCJobMappingDir }}
         - name: hpc-job-mapping
@@ -164,15 +174,15 @@ spec:
       {{- if .GeneratedConfig }}
       - name: generated-config
         configMap:
-          name: nvidia-dcgm-exporter-generated-config
+          name: {{ .ConfigFile.ConfigMapName }}
       {{- end }}
       {{- if .MetricsConfigName }}
       - name: metrics-config
         configMap:
           name: {{ .MetricsConfigName }}
           items:
-          - key: dcgm-metrics.csv
-            path: dcgm-metrics.csv
+          - key: {{ .MetricsConfigKey }}
+            path: {{ .MetricsConfigKey }}
       {{- end }}
       {{- if .HPCJobMappingDir }}
       - name: hpc-job-mapping

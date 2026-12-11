@@ -18,8 +18,11 @@ package state
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -39,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 
@@ -231,9 +235,18 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	require.NotNil(t, vol.ConfigMap)
 	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
 	assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, vol.ConfigMap.Items)
-	assert.Contains(t, ds.Spec.Template.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
-	}, "the ConfigMap key is projected into its parent directory without subPath")
+	var mounts []corev1.VolumeMount
+	for _, mount := range ds.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if mount.Name == "metrics-config" {
+			mounts = append(mounts, mount)
+		}
+	}
+	assert.Equal(t, []corev1.VolumeMount{
+		// Without subPath, so the kubelet updates the CSV when the ConfigMap changes.
+		{Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics"},
+		// The old path, so args that still name it keep working.
+		{Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/dcgm-metrics.csv", SubPath: "dcgm-metrics.csv"},
+	}, mounts)
 }
 
 func TestDCGMExporterOldCollectorsPath(t *testing.T) {
@@ -286,7 +299,7 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", vol.HostPath.Path)
 }
 
-func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
+func TestDCGMExporterUserEnvOverridesOperatorEnv(t *testing.T) {
 	listen := corev1.EnvVar{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"}
 	kubernetes := corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}
 	collectors := corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"}
@@ -393,8 +406,8 @@ func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 }
 
 // newTestDCGMExporterSyncState returns the exporter state with a client that can store
-// every object it renders, for tests that call Sync.
-func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, client.Client) {
+// every object it renders, for tests that call Sync. Optional funcs intercept client calls.
+func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool, funcs ...interceptor.Funcs) (State, client.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
@@ -408,8 +421,11 @@ func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, 
 		WithRESTMapper(restMapperWithServiceMonitor(serviceMonitorCRD))
 	if serviceMonitorCRD {
 		builder = builder.WithObjects(&apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: serviceMonitorCRDName},
+			ObjectMeta: metav1.ObjectMeta{Name: consts.ServiceMonitorCRDName},
 		})
+	}
+	for _, f := range funcs {
+		builder = builder.WithInterceptorFuncs(f)
 	}
 	k8sClient := builder.Build()
 	s, err := NewStateDCGMExporter(k8sClient, "test-operator", scheme, dcgmExporterManifestDir)
@@ -420,7 +436,16 @@ func newTestDCGMExporterSyncState(t *testing.T, serviceMonitorCRD bool) (State, 
 // TestDCGMExporterSyncWithoutServiceMonitorCRD covers the default install, where the
 // ServiceMonitor is disabled and the Prometheus Operator CRDs may not exist.
 func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
-	s, _ := newTestDCGMExporterSyncState(t, false)
+	// Without the CRD, reading a ServiceMonitor would repeat API discovery on every reconcile.
+	s, _ := newTestDCGMExporterSyncState(t, false, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			_, typed := obj.(*promv1.ServiceMonitor)
+			if typed || obj.GetObjectKind().GroupVersionKind().Kind == "ServiceMonitor" {
+				t.Errorf("read ServiceMonitor %s without its CRD", key)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
 	})
@@ -429,9 +454,19 @@ func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping
-// removes the Operator's monitor and keeps one managed by the user.
+// TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping, or removing
+// the serviceMonitor block, removes the Operator's monitor and keeps one managed by the user.
 func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
+	disable := map[string]func(*nvidiav1.DCGMExporterSpec){
+		"disabled":      func(spec *nvidiav1.DCGMExporterSpec) { spec.ServiceMonitor.Enabled = new(false) },
+		"block removed": func(spec *nvidiav1.DCGMExporterSpec) { spec.ServiceMonitor = nil },
+	}
+	for name, turnOff := range disable {
+		t.Run(name, func(t *testing.T) { testRemovesDisabledServiceMonitor(t, turnOff) })
+	}
+}
+
+func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGMExporterSpec)) {
 	const namespace = "test-operator"
 	const name = "nvidia-dcgm-exporter-dra"
 
@@ -455,7 +490,7 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	require.True(t, metav1.IsControlledBy(owned, cr))
 
 	// Leave the exporter running and disable only the ServiceMonitor.
-	cr.Spec.DCGMExporter.ServiceMonitor.Enabled = new(false)
+	turnOff(cr.Spec.DCGMExporter)
 	_, err = s.Sync(ctx, cr, catalog)
 	require.NoError(t, err)
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &promv1.ServiceMonitor{})))
@@ -476,6 +511,73 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 	remaining := &promv1.ServiceMonitor{}
 	require.NoError(t, k8sClient.Get(ctx, key, remaining))
 	assert.Equal(t, manual, remaining)
+}
+
+// TestDCGMExporterDisabledRemovesServiceMonitor checks that turning the whole exporter off
+// removes its ServiceMonitor. The test RESTMapper knows only ServiceMonitor, so the other
+// state objects are not checked here.
+func TestDCGMExporterDisabledRemovesServiceMonitor(t *testing.T) {
+	s, k8sClient := newTestDCGMExporterSyncState(t, true)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository:     "nvcr.io/nvidia/k8s",
+		Image:          "dcgm-exporter",
+		Version:        "4.9.0",
+		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+	})
+	cr.UID = "exporter-owner"
+	ctx := t.Context()
+	catalog := draSupportedCatalog()
+	key := client.ObjectKey{Namespace: "test-operator", Name: "nvidia-dcgm-exporter-dra"}
+
+	_, err := s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, key, &promv1.ServiceMonitor{}))
+
+	cr.Spec.DCGMExporter.Enabled = new(false)
+	_, err = s.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+	assert.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &promv1.ServiceMonitor{})))
+}
+
+// TestDCGMExporterServiceMonitorDeleteError checks that a failed delete keeps the state
+// NotReady, and that a conflict, which means the monitor was replaced, is not an error.
+func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
+	gr := schema.GroupResource{Group: "monitoring.coreos.com", Resource: "servicemonitors"}
+	testCases := map[string]struct {
+		deleteErr error
+		wantErr   string
+	}{
+		"failed delete":    {deleteErr: apierrors.NewInternalError(assert.AnError), wantErr: "failed to remove disabled dcgm-exporter ServiceMonitor"},
+		"replaced monitor": {deleteErr: apierrors.NewConflict(gr, "nvidia-dcgm-exporter-dra", assert.AnError)},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestDCGMExporterSyncState(t, true, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && obj.GetObjectKind().GroupVersionKind().Kind == "ServiceMonitor" {
+						return tc.deleteErr
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+				ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+			})
+			cr.UID = "exporter-owner"
+			_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			cr.Spec.DCGMExporter.ServiceMonitor.Enabled = new(false)
+			syncState, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, SyncState(SyncStateNotReady), syncState)
+		})
+	}
 }
 
 func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
@@ -614,6 +716,15 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
+			userEnv := []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
+			}
+			if test.wantLegacy {
+				// Refused from 4.10, so only older exporters get it.
+				userEnv = append(userEnv, nvidiav1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"})
+			}
 			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 				Repository:      "nvcr.io/nvidia/k8s",
 				Image:           "dcgm-exporter",
@@ -621,12 +732,7 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				HostNetwork:     &test.hostNetwork,
 				EnablePodLabels: new(true),
 				HPCJobMapping:   &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)},
-				Env: []nvidiav1.EnvVar{
-					{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
-					{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
-					{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"},
-					{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
-				},
+				Env:             userEnv,
 			})
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
 
@@ -672,8 +778,8 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			require.Equal(t, dcgmexporter.ConfigMapName, configMap.GetName())
 			data, _, err := unstructured.NestedString(configMap.Object, "data", dcgmexporter.ConfigFileName)
 			require.NoError(t, err)
-			expected, err := dcgmexporter.RenderConfig(cr.Spec.DCGMExporter, dcgmexporter.RenderOptions{
-				HostEngine: "nvidia-dcgm-dra:5555", HostNetwork: test.hostNetwork, DRA: true,
+			expected, err := dcgmexporter.RenderConfig(cr.Spec.DCGMExporter, dcgmexporter.Options{
+				RemoteHostEngine: "nvidia-dcgm-dra:5555", HostNetwork: test.hostNetwork, EnableDRA: true,
 			})
 			require.NoError(t, err)
 			require.Equal(t, string(expected), data)
@@ -712,12 +818,21 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		hpc      bool
 		args     []string
 		env      []nvidiav1.EnvVar
-		wantErr  string
-		// want is the ConfigMap left afterwards: generated, unchanged or absent.
+		// image replaces the repository, image and version fields when set.
+		image       string
+		wantErr     string
+		wantWarning bool
+		// want is the ConfigMap left afterwards: generated, unchanged (the user's, untouched),
+		// kept (the Operator's, untouched) or absent.
 		want string
 	}{
-		"4.10 creates it":               {version: "4.10.0", want: "generated"},
-		"4.10 refuses a user ConfigMap": {version: "4.10.0", existing: true, wantErr: "already exists and is not controlled", want: "unchanged"},
+		"4.10 creates it": {version: "4.10.0", want: "generated"},
+		"a digest-only image warns and still gets the config": {
+			image:       "nvcr.io/nvidia/k8s/dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed",
+			wantWarning: true, want: "generated",
+		},
+		"no image is an error before any write": {wantErr: "dcgm-exporter image path", want: "absent"},
+		"4.10 refuses a user ConfigMap":         {version: "4.10.0", existing: true, wantErr: "already exists and is not controlled", want: "unchanged"},
 		"4.10 refuses a listen arg": {
 			version: "4.10.0", args: []string{"-a", ":9600"}, wantErr: `remove the dcgm-exporter arg "-a"`, want: "absent",
 		},
@@ -742,12 +857,14 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		"4.9 passes a config file env var through": {
 			version: "4.9.0", env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"}}, want: "absent",
 		},
-		"4.10 updates an owned one only if its UID is unchanged": {
+		"4.10 updates an owned one with the checked UID": {
 			version: "4.10.0", existing: true, owned: true, want: "generated",
 		},
-		"4.9 deletes an owned one":      {version: "4.9.0", existing: true, owned: true, want: "absent"},
-		"4.9 keeps a user ConfigMap":    {version: "4.9.0", existing: true, want: "unchanged"},
-		"disabled deletes an owned one": {disabled: true, existing: true, owned: true, want: "absent"},
+		// Pods from the 4.10 template may still mount it until the rollout finishes.
+		"4.9 keeps an owned one":          {version: "4.9.0", existing: true, owned: true, want: "kept"},
+		"4.9 keeps a user ConfigMap":      {version: "4.9.0", existing: true, want: "unchanged"},
+		"disabled deletes an owned one":   {disabled: true, existing: true, owned: true, want: "absent"},
+		"disabled keeps a user ConfigMap": {disabled: true, existing: true, want: "unchanged"},
 	}
 
 	for name, test := range tests {
@@ -758,6 +875,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				HPCJobMapping: &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
 			})
 			cr.UID = "gpu-cluster-uid"
+			if test.image != "" {
+				cr.Spec.DCGMExporter.Repository, cr.Spec.DCGMExporter.Image, cr.Spec.DCGMExporter.Version = "", "", ""
+				t.Setenv("DCGM_EXPORTER_IMAGE", test.image)
+			} else if test.version == "" && !test.disabled {
+				t.Setenv("DCGM_EXPORTER_IMAGE", "")
+			}
 
 			scheme := runtime.NewScheme()
 			for _, add := range []func(*runtime.Scheme) error{
@@ -765,12 +888,16 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			} {
 				require.NoError(t, add(scheme))
 			}
-			builder := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(restMapperWithServiceMonitor(false))
+			// Turning the exporter off deletes the state's labeled objects, which needs ConfigMap in the mapper.
+			mapper := meta.NewDefaultRESTMapper(nil)
+			mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper)
 			if test.existing {
 				existing := &corev1.ConfigMap{
 					ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, UID: "configmap-uid"}, Data: stale,
 				}
 				if test.owned {
+					existing.Labels = map[string]string{consts.StateLabel: "state-dcgm-exporter"}
 					existing.OwnerReferences = []metav1.OwnerReference{{
 						APIVersion: "nvidia.com/v1alpha1", Kind: "GPUCluster", Name: cr.Name, UID: cr.UID, Controller: new(true),
 					}}
@@ -790,7 +917,14 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			s, err := NewStateDCGMExporter(k8sClient, namespace, scheme, dcgmExporterManifestDir)
 			require.NoError(t, err)
 
-			_, err = s.Sync(context.Background(), cr, draSupportedCatalog())
+			var logs []string
+			ctx := log.IntoContext(context.Background(),
+				funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 10}))
+			_, err = s.Sync(ctx, cr, draSupportedCatalog())
+			warned := slices.ContainsFunc(logs, func(line string) bool {
+				return strings.Contains(line, dcgmexporter.UnknownVersionMessage)
+			})
+			require.Equal(t, test.wantWarning, warned, "unknown-version warning")
 			if test.wantErr != "" {
 				require.ErrorContains(t, err, test.wantErr)
 				// The exporter is not deployed with a config it cannot write.
@@ -809,7 +943,11 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, stale, actual.Data)
 				require.Empty(t, actual.OwnerReferences)
-			default:
+			case "kept":
+				require.NoError(t, err)
+				require.Equal(t, stale, actual.Data)
+				require.True(t, metav1.IsControlledBy(actual, cr))
+			case "generated":
 				require.NoError(t, err)
 				require.NotEqual(t, stale, actual.Data)
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health")
@@ -817,6 +955,8 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				if test.existing {
 					require.Equal(t, types.UID("configmap-uid"), updatedUID)
 				}
+			default:
+				t.Fatalf("unknown want %q", test.want)
 			}
 		})
 	}
