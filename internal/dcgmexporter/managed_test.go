@@ -26,7 +26,10 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-var hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+var (
+	hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+	webConfig  = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
+)
 
 func TestDropManagedEnv(t *testing.T) {
 	env := []gpuv1.EnvVar{
@@ -36,7 +39,6 @@ func TestDropManagedEnv(t *testing.T) {
 		{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
 		{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"},
 	}
-	webConfig := &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
 	tests := map[string]struct {
 		legacy      bool
 		hpc         *gpuv1.DCGMExporterHPCJobMappingConfig
@@ -138,7 +140,7 @@ func TestCheckManaged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: test.args, Env: test.env, HPCJobMapping: test.hpc}
 			if test.webConfig {
-				spec.WebConfig = &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}
+				spec.WebConfig = webConfig
 			}
 			err := CheckManaged(spec, test.legacy)
 			if test.wantErr == "" {

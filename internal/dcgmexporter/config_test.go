@@ -264,10 +264,6 @@ func TestExporterConfigChecks(t *testing.T) {
 	}
 }
 
-var webConfig = &gpuv1.DCGMExporterWebConfig{
-	Name: "exporter-tls", Key: "web.yaml",
-}
-
 func metric(config map[string]any) map[string]any {
 	return config["metrics"].([]any)[0].(map[string]any)
 }
