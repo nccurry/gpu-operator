@@ -2357,16 +2357,17 @@ func (e *DCGMExporterSpec) IsPodUIDEnabled() bool {
 	return *e.EnablePodUID
 }
 
-// PodLabelAllowlist returns the pod label allowlist to pass to DCGM Exporter, or nil to
-// pass none. With pod labels on and no allowlist in the spec or env, it returns ".*":
-// exporter 4.9 refuses to start without an allowlist, and an empty allowlist has always
-// meant every label. A pod labels or allowlist env var overrides the spec, as it does in
-// the exporter.
-func (e *DCGMExporterSpec) PodLabelAllowlist() []string {
+// EffectivePodLabelAllowlist returns the pod label allowlist the Operator passes to DCGM
+// Exporter, or nil if the Operator should not set one. With pod labels on and no allowlist
+// in the spec or env, it returns ".*": exporter 4.9 refuses to start without an allowlist,
+// and an empty allowlist has always meant every label. A
+// DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS or DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX
+// entry in Env overrides the spec, as it does in the exporter.
+func (e *DCGMExporterSpec) EffectivePodLabelAllowlist() []string {
 	if len(e.PodLabelAllowlistRegex) > 0 {
 		return e.PodLabelAllowlistRegex
 	}
-	podLabels := e.IsPodLabelsEnabled()
+	podLabelsEnabled := e.IsPodLabelsEnabled()
 	for _, env := range e.Env {
 		switch env.Name {
 		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX":
@@ -2374,11 +2375,11 @@ func (e *DCGMExporterSpec) PodLabelAllowlist() []string {
 		case "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS":
 			// The exporter parses its bool flags with strconv.ParseBool.
 			if enabled, err := strconv.ParseBool(env.Value); err == nil {
-				podLabels = enabled
+				podLabelsEnabled = enabled
 			}
 		}
 	}
-	if podLabels {
+	if podLabelsEnabled {
 		return []string{".*"}
 	}
 	return nil

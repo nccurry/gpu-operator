@@ -2016,6 +2016,36 @@ func TestTransformDCGMExporter(t *testing.T) {
 				WithAutomountServiceAccountToken(true),
 		},
 		{
+			description: "transform dcgm exporter with pod labels enabled via raw env as 1",
+			ds: NewDaemonset().
+				WithContainer(corev1.Container{Name: "dcgm-exporter"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:      "nvcr.io/nvidia/cloud-native",
+					Image:           "dcgm-exporter",
+					Version:         "v1.0.0",
+					ImagePullPolicy: "IfNotPresent",
+					Env: []gpuv1.EnvVar{
+						{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "1"},
+					},
+				},
+				DCGM: gpuv1.DCGMSpec{
+					Enabled: newBoolPtr(true),
+				},
+			},
+			expectedDs: NewDaemonset().WithContainer(corev1.Container{
+				Name:            "dcgm-exporter",
+				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: []corev1.EnvVar{
+					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: ".*"},
+					{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "1"},
+				},
+			}).WithRuntimeClassName("nvidia").
+				WithAutomountServiceAccountToken(true),
+		},
+		{
 			description: "transform dcgm exporter with pod labels enabled and no allowlist",
 			ds: NewDaemonset().
 				WithContainer(corev1.Container{Name: "dcgm-exporter"}),

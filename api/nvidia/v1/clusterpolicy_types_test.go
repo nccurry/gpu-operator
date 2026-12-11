@@ -118,6 +118,14 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 			spec: DCGMExporterSpec{Env: []EnvVar{podLabelsEnv("1")}},
 			want: []string{".*"},
 		},
+		"pod labels env not a bool keeps the spec on": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{podLabelsEnv("yes")}},
+			want: []string{".*"},
+		},
+		"pod labels env not a bool keeps the spec off": {
+			spec: DCGMExporterSpec{Env: []EnvVar{podLabelsEnv("yes")}},
+			want: nil,
+		},
 		"pod labels turned off in env": {
 			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{podLabelsEnv("false")}},
 			want: nil,
@@ -134,7 +142,7 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.spec.PodLabelAllowlist())
+			assert.Equal(t, tc.want, tc.spec.EffectivePodLabelAllowlist())
 		})
 	}
 }
