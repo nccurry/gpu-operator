@@ -892,6 +892,10 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		"4.9 refuses a web config": {
 			version: "4.9.0", webConfig: true, wantErr: "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later", want: "absent",
 		},
+		"4.9 with a web config fails and keeps an owned one": {
+			version: "4.9.0", webConfig: true, existing: true, owned: true,
+			wantErr: "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later", want: "kept",
+		},
 		"4.9 passes a config file env var through": {
 			version: "4.9.0", env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"}}, want: "absent",
 		},

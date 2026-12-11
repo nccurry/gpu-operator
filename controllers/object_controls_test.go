@@ -2073,6 +2073,13 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
 			want:      "absent",
 		},
+		"4.9 with a web config fails and keeps an owned one": {
+			version:   "4.9.0",
+			webConfig: true,
+			existing:  &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			wantErr:   "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later",
+			want:      "kept",
+		},
 		"4.9 keeps a user ConfigMap": {
 			version:  "4.9.0",
 			existing: &corev1.ConfigMap{Data: stale},

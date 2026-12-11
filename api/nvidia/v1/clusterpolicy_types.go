@@ -1172,9 +1172,12 @@ type DCGMExporterWebConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
-	// Key in the Secret that holds the web config
+	// Key in the Secret that holds the web config. The pattern is the Secret key format, so
+	// a key that can't name a file in the mounted Secret is rejected when the CR is saved.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
 	Key string `json:"key"`
 }
 
