@@ -104,5 +104,5 @@ func (s *configurableState) getManifestObjects(ctx context.Context, cr *nvidiav1
 		return nil, err
 	}
 
-	return s.renderWithDaemonSetSecurityContext(ctx, renderData, cr.Spec.Daemonsets.PodSecurityContext)
+	return s.renderObjects(ctx, renderData)
 }

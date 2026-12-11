@@ -30,18 +30,18 @@ import (
 	gpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 )
 
-// daemonSetSecurityContextRenderer is implemented by the GPUCluster operand states.
-type daemonSetSecurityContextRenderer interface {
+// manifestRenderer is implemented by the GPUCluster operand states.
+type manifestRenderer interface {
 	getManifestObjects(context.Context, *gpuv1alpha1.GPUCluster, InfoCatalog) ([]*unstructured.Unstructured, error)
 }
 
 // TestGPUClusterDaemonSetPodSecurityContext renders the shared setting through each operand.
 func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
-	states := map[string]func(*testing.T) daemonSetSecurityContextRenderer{
-		"standalone DCGM": func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDCGMState(t) },
-		"DCGM exporter":   func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDCGMExporterState(t, false) },
-		"DRA plugin":      func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDRAState(t) },
-		"DRA validator":   func(t *testing.T) daemonSetSecurityContextRenderer { return newTestDRAValidationState(t) },
+	states := map[string]func(*testing.T) manifestRenderer{
+		"standalone DCGM": func(t *testing.T) manifestRenderer { return newTestDCGMState(t) },
+		"DCGM exporter":   func(t *testing.T) manifestRenderer { return newTestDCGMExporterState(t, false) },
+		"DRA plugin":      func(t *testing.T) manifestRenderer { return newTestDRAState(t) },
+		"DRA validator":   func(t *testing.T) manifestRenderer { return newTestDRAValidationState(t) },
 	}
 
 	for name, newState := range states {
