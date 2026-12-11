@@ -341,6 +341,9 @@ dcgmExporter:
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
+  # The tag selects the exporter mode: below 4.10 uses env vars and /health on 9400; anything
+  # else (4.10+, digests, custom tags) uses the generated config and /healthz, /readyz on 9401.
+  # Pin 4.9 or older by its release tag, not a digest.
   version: 4.10.0
   imagePullPolicy: IfNotPresent
   # Env vars override the Operator's exporter settings, except the ones that the Service,
@@ -363,14 +366,15 @@ dcgmExporter:
   # Enrich GPU metrics with pod metadata (UID, labels).
   # Both flags are opt-in. When either is true, the operator creates a
   # cluster-scoped ClusterRole/ClusterRoleBinding granting pods get/list/watch.
-  # Use podLabelAllowlistRegex to bound Prometheus cardinality.
+  # Without podLabelAllowlistRegex every pod label is exported (the Operator passes ".*");
+  # set it to bound Prometheus cardinality.
   enablePodLabels: false
   enablePodUID: false
   # podLabelAllowlistRegex:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
-  # Secret in the Operator namespace whose key holds the exporter web config, to serve
-  # metrics over HTTPS. Requires exporter 4.10 or later. The Operator mounts the whole Secret
+  # Secret in the Operator namespace whose key holds the exporter web config, which turns on
+  # TLS, basic auth or both for the metrics port. Requires exporter 4.10 or later. The Operator mounts the whole Secret
   # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there. Also set
   # serviceMonitor.scheme: https and, for a certificate from a private CA,
   # serviceMonitor.tlsConfig. Anyone who can edit the ClusterPolicy or GPUCluster can mount
@@ -384,7 +388,7 @@ dcgmExporter:
     annotations: {}
     internalTrafficPolicy: Cluster
   # serviceMonitor also takes scheme, tlsConfig and basicAuth, which are copied to the
-  # ServiceMonitor endpoint. Set scheme: https when webConfig is set.
+  # ServiceMonitor endpoint. Set scheme: https when the web config turns on TLS.
   serviceMonitor:
     enabled: true
     interval: 15s
