@@ -33,6 +33,7 @@ import (
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/tests/e2e/framework"
 	e2eoperands "github.com/NVIDIA/gpu-operator/tests/e2e/framework/operands"
 	e2eoperator "github.com/NVIDIA/gpu-operator/tests/e2e/framework/operator"
@@ -112,7 +113,7 @@ var _ = e2eoperator.Describe("clusterpolicy", "clusterpolicy", ginkgo.Ordered, g
 			framework.ExpectNoError(install.ClusterPolicies.EnableDCGM(ctx, e2eoperator.ClusterPolicyName), "failed to enable standalone DCGM")
 
 			e2eoperands.WaitForPodsReady(ctx, install.Clients, e2eoperands.AppSelector("nvidia-dcgm"))
-			e2eoperands.WaitForDaemonSetEnv(ctx, install.Clients, "nvidia-dcgm-exporter", dcgmRemoteHostEngineEnvName, dcgmRemoteHostEngineEnvValue)
+			waitForDCGMExporterHostEngine(ctx, install.Clients)
 			e2eoperands.WaitForDaemonSetRolledOut(ctx, install.Clients, "nvidia-dcgm-exporter")
 			e2eoperands.WaitForPodsReady(ctx, install.Clients, e2eoperands.AppSelector("nvidia-dcgm-exporter"))
 
@@ -276,6 +277,34 @@ var _ = e2eoperator.Describe("clusterpolicy", "clusterpolicy", ginkgo.Ordered, g
 		e2eworkload.RunGPUWorkload(ctx, install.Clients)
 	})
 })
+
+// waitForDCGMExporterHostEngine waits for the exporter to select the standalone DCGM: in the
+// env vars for exporters before 4.10, or in the generated config for later ones.
+func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clients) {
+	ginkgo.GinkgoHelper()
+	const app = "nvidia-dcgm-exporter"
+	namespace := e2eoperator.TestContext.OperatorNamespace
+	description := fmt.Sprintf("Waiting for %s to use DCGM host engine %s", app, dcgmRemoteHostEngineEnvValue)
+	elapsed := framework.WaitFor(ctx, e2eoperands.DaemonSetUpdateTimeout, description, func(g gomega.Gomega) {
+		daemonSet, err := clients.DaemonSets.GetByLabel(ctx, namespace, "app", app)
+		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to get daemonset %s", app)
+		container := daemonSet.Spec.Template.Spec.Containers[0]
+		// Expect the mode the image needs, so a wrong mode fails instead of being checked as the other.
+		if dcgmexporter.IsLegacyImage(container.Image) {
+			g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue}))
+			return
+		}
+		g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath}))
+		configMap, err := clients.Kube.CoreV1().ConfigMaps(namespace).Get(ctx, dcgmexporter.ConfigMapName, metav1.GetOptions{})
+		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to get ConfigMap %s", dcgmexporter.ConfigMapName)
+		config := configMap.Data[dcgmexporter.ConfigFileName]
+		g.Expect(config).To(gomega.ContainSubstring("hostengine: " + dcgmRemoteHostEngineEnvValue))
+		// A matching hash means the DaemonSet rolls Pods that read this config, not the old one.
+		g.Expect(daemonSet.Spec.Template.Annotations).To(gomega.HaveKeyWithValue(
+			dcgmexporter.ConfigHashAnnotation, dcgmexporter.ConfigHash([]byte(config))))
+	})
+	ginkgo.GinkgoWriter.Printf("Daemonset %s uses DCGM host engine %s (%s)\n", app, dcgmRemoteHostEngineEnvValue, elapsed.Round(time.Second))
+}
 
 func waitForLegacyDriverImageVersion(ctx context.Context, clients e2eoperator.Clients, version string) {
 	ginkgo.GinkgoHelper()

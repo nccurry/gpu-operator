@@ -14,8 +14,6 @@
 # limitations under the License.
 **/
 
-// Package dcgmexporter builds the DCGM Exporter container env for both ClusterPolicy and
-// GPUCluster, so the two CRDs give the exporter the same settings from the same spec.
 package dcgmexporter
 
 import (
@@ -49,6 +47,8 @@ const (
 type Options struct {
 	// RemoteHostEngine is the standalone DCGM hostengine address, or empty to run DCGM embedded.
 	RemoteHostEngine string
+	// HostNetwork means the exporter runs on the node network.
+	HostNetwork bool
 	// EnableDRA makes the exporter resolve DRA-allocated devices through ResourceSlices.
 	EnableDRA bool
 }
@@ -57,6 +57,7 @@ type Options struct {
 type Settings struct {
 	Collectors        string
 	RemoteHostEngine  string
+	HostNetwork       bool
 	HPCJobMappingDir  string
 	EnableDRA         bool
 	EnablePodLabels   bool
@@ -69,6 +70,7 @@ func Resolve(spec *gpuv1.DCGMExporterSpec, opts Options) Settings {
 	s := Settings{
 		Collectors:        DefaultCollectors,
 		RemoteHostEngine:  opts.RemoteHostEngine,
+		HostNetwork:       opts.HostNetwork,
 		EnableDRA:         opts.EnableDRA,
 		EnablePodLabels:   spec.IsPodLabelsEnabled(),
 		EnablePodUID:      spec.IsPodUIDEnabled(),
@@ -125,9 +127,7 @@ func (s Settings) Env() []corev1.EnvVar {
 		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
 		{Name: CollectorsEnvName, Value: s.Collectors},
-		{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
-			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
-		}},
+		nodeNameEnv(),
 	}
 	if s.RemoteHostEngine != "" {
 		env = append(env, corev1.EnvVar{Name: RemoteHostEngineEnvName, Value: s.RemoteHostEngine})
@@ -154,6 +154,33 @@ func (s Settings) Env() []corev1.EnvVar {
 		})
 	}
 	return env
+}
+
+// nodeNameEnv returns the NODE_NAME variable, which every exporter version reads for the
+// hostname label and to watch only the node's own Pods.
+func nodeNameEnv() corev1.EnvVar {
+	return corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+}
+
+// ContainerEnv returns the exporter container's env: the Operator's variables, then the
+// user's env without the settings the Operator manages. From 4.10 the generated config file
+// holds the Operator's settings, so the Operator sets only the node name, and the config
+// file path comes last. Callers run CheckManaged first, which refuses a user config file
+// on 4.10+, so the path appears once.
+func (s Settings) ContainerEnv(spec *gpuv1.DCGMExporterSpec, legacy bool, logger logr.Logger) []corev1.EnvVar {
+	userEnv, dropped := dropManagedEnv(spec, legacy)
+	if len(dropped) > 0 {
+		// Debug level: this repeats on every reconcile while the values stay in the CR.
+		logger.V(consts.LogLevelDebug).Info("Ignoring dcgm-exporter env vars that the Operator manages", "names", dropped)
+	}
+
+	if legacy {
+		return s.MergeUserEnv(s.Env(), userEnv, logger)
+	}
+	env := s.MergeUserEnv([]corev1.EnvVar{nodeNameEnv()}, userEnv, logger)
+	return append(env, corev1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
 }
 
 // MergeUserEnv returns env with the user's variables applied. A user variable replaces

@@ -329,7 +329,7 @@ dcgm:
   enabled: false
   repository: nvcr.io/nvidia/cloud-native
   image: dcgm
-  version: 4.7.0-ubuntu24.04
+  version: 4.8.0-ubuntu24.04
   imagePullPolicy: IfNotPresent
   args: []
   env: []
@@ -342,8 +342,18 @@ dcgmExporter:
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
-  version: 4.9.0
+  # The tag selects the exporter mode: below 4.10 uses env vars and /health on 9400; anything
+  # else (4.10+, digests, custom tags) uses the generated config and /healthz, /readyz on 9401.
+  # Pin 4.9 or older by its release tag, not a digest.
+  version: 4.10.0
   imagePullPolicy: IfNotPresent
+  # Env vars override the Operator's exporter settings, except the ones that the Service,
+  # probes and mounts depend on:
+  #   DCGM_EXPORTER_LISTEN       always ignored
+  #   DCGM_HPC_JOB_MAPPING_DIR   ignored while hpcJobMapping is enabled
+  #   DCGM_EXPORTER_CONFIG_FILE  reconcile error with exporter 4.10 and later
+  # The matching args stop the reconcile with an error under the same conditions:
+  # --address or -a, --hpc-job-mapping-dir, and --config-file.
   env: []
   resources: {}
   hostPID: false

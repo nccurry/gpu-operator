@@ -117,6 +117,32 @@ type dcgmExporterRenderData struct {
 	ServiceAnnotations           map[string]string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
+
+	// GeneratedConfig is the version 2 exporter config. It is empty for exporters before
+	// 4.10, which take their settings from env vars. The templates also use it to choose
+	// the health port, probes and config mount.
+	GeneratedConfig string
+	// GeneratedConfigHash is the hash of GeneratedConfig, set as a Pod annotation so that a
+	// config change rolls the Pods.
+	GeneratedConfigHash string
+	// GeneratedConfigUID is the UID of the existing generated config ConfigMap, or empty if
+	// there is none. The API server then rejects the update if that ConfigMap was replaced.
+	GeneratedConfigUID string
+	// ConfigFile holds the names shared with the ClusterPolicy path.
+	ConfigFile dcgmExporterConfigFileNames
+}
+
+// dcgmExporterConfigFileNames are the names of the generated config objects, from
+// internal/dcgmexporter, so the templates and ClusterPolicy use the same values.
+type dcgmExporterConfigFileNames struct {
+	ConfigMapName  string
+	FileName       string
+	Directory      string
+	HashAnnotation string
+	HealthPortName string
+	HealthPort     int
+	LivenessPath   string
+	ReadinessPath  string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It

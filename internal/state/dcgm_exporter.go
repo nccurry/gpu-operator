@@ -94,8 +94,12 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 	if err != nil {
 		return syncState, err
 	}
+	return s.deleteDisabledServiceMonitor(ctx, customResource.(*nvidiav1alpha1.GPUCluster), syncState)
+}
 
-	cr := customResource.(*nvidiav1alpha1.GPUCluster)
+// deleteDisabledServiceMonitor removes the exporter ServiceMonitor after the exporter is
+// applied, once the GPUCluster no longer enables it.
+func (s *dcgmExporterState) deleteDisabledServiceMonitor(ctx context.Context, cr *nvidiav1alpha1.GPUCluster, syncState SyncState) (SyncState, error) {
 	if !s.isEnabled(cr) {
 		return syncState, nil
 	}
@@ -150,12 +154,16 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	spec := cr.Spec.DCGMExporter
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
-	opts := dcgmexporter.Options{EnableDRA: true}
+	opts := dcgmexporter.Options{HostNetwork: spec.IsHostNetworkEnabled(), EnableDRA: true}
 	if dcgmEnabled(cr) {
 		opts.RemoteHostEngine = dcgmRemoteHostEngine
 	}
 	settings := dcgmexporter.Resolve(spec, opts)
-	env := settings.MergeUserEnv(settings.Env(), spec.Env, log.FromContext(ctx))
+	legacy, versionKnown := dcgmexporter.ImageMode(imagePath)
+	// Rendering runs before any object is written, so a refused setting changes nothing.
+	if err := dcgmexporter.CheckManaged(spec, legacy); err != nil {
+		return nil, err
+	}
 
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil {
@@ -189,6 +197,26 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
+	// Exporters from 4.10 read their settings from the generated config instead of env vars.
+	generatedConfig, generatedConfigHash, generatedConfigUID := "", "", ""
+	if !legacy {
+		if !versionKnown {
+			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
+		}
+		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)
+		if err != nil {
+			return nil, err
+		}
+		data, err := dcgmexporter.RenderConfig(spec, opts)
+		if err != nil {
+			return nil, err
+		}
+		// The object hash includes the UID, so the first sync after the ConfigMap is created
+		// sees a new hash and writes it one extra time. Later syncs leave it alone.
+		generatedConfig, generatedConfigHash, generatedConfigUID = string(data), dcgmexporter.ConfigHash(data), string(uid)
+	}
+	env := settings.ContainerEnv(spec, legacy, log.FromContext(ctx))
+
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
@@ -210,6 +238,19 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
+		GeneratedConfig:              generatedConfig,
+		GeneratedConfigHash:          generatedConfigHash,
+		GeneratedConfigUID:           generatedConfigUID,
+		ConfigFile: dcgmExporterConfigFileNames{
+			ConfigMapName:  dcgmexporter.ConfigMapName,
+			FileName:       dcgmexporter.ConfigFileName,
+			Directory:      dcgmexporter.ConfigDirectory,
+			HashAnnotation: dcgmexporter.ConfigHashAnnotation,
+			HealthPortName: dcgmexporter.HealthPortName,
+			HealthPort:     dcgmexporter.HealthPort,
+			LivenessPath:   dcgmexporter.LivenessPath,
+			ReadinessPath:  dcgmexporter.ReadinessPath,
+		},
 	}, nil
 }
 
