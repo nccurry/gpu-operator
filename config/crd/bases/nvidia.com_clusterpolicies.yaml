@@ -575,8 +575,11 @@ spec:
                       type: string
                     type: array
                   config:
-                    description: 'Optional: Custom metrics configuration for NVIDIA
-                      DCGM Exporter'
+                    description: |-
+                      Optional: Custom metrics configuration for NVIDIA DCGM Exporter.
+                      Deprecated for DCGM Exporter 4.10 and later: list the metrics inline in exporterConfig
+                      under metrics[].fields instead. Older exporters still need this CSV. A metrics list in
+                      exporterConfig replaces the generated one that reads this CSV.
                     properties:
                       name:
                         description: |-
@@ -628,7 +631,8 @@ spec:
                       It also keeps sources.hpc_jobs.mapping_dir when hpcJobMapping is enabled, and
                       server.web_config_file when webConfig is set.
                       Requires DCGM Exporter 4.10 or later; with an older image the reconcile fails.
-                      Exporter env vars and args override these settings.
+                      Exporter env vars and args override these settings. A metrics list here replaces the
+                      generated one; each entry takes either a CSV file or inline fields.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
                   hostNetwork:

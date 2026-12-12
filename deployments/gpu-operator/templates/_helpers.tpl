@@ -103,13 +103,3 @@ this name.
 {{- define "gpu-operator.gpucluster-name" -}}
 gpu-cluster
 {{- end }}
-
-{{/*
-DCGM Exporter YAML from dcgmExporter.config. The name, create and data keys describe
-the custom metrics CSV; every other key is exporter YAML for the exporterConfig field.
-*/}}
-{{- define "gpu-operator.dcgm-exporter-config" -}}
-{{- with omit (.Values.dcgmExporter.config | default dict) "name" "create" "data" -}}
-{{- toYaml . -}}
-{{- end -}}
-{{- end }}
