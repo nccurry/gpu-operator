@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -157,4 +158,35 @@ func names(env []gpuv1.EnvVar) []string {
 		names = append(names, e.Name)
 	}
 	return names
+}
+
+// TestManagedYAMLKeys tries to change every managed key with user YAML and checks that the
+// Operator's value comes back.
+func TestManagedYAMLKeys(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{HPCJobMapping: hpcEnabled, WebConfig: &gpuv1.DCGMExporterWebConfig{Name: "web", Key: "web.yaml"}}
+	data, err := RenderConfig(spec, Options{})
+	require.NoError(t, err)
+	var want map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &want))
+
+	overlay := map[string]any{}
+	paths := 0
+	for _, s := range managedFor(spec, false) {
+		if s.yamlPath == nil {
+			continue
+		}
+		require.NotNil(t, lookup(want, s.yamlPath...), "the generated config has no %v", s.yamlPath)
+		setPath(overlay, s.yamlPath, "changed")
+		paths++
+	}
+	require.Equal(t, 6, paths, "every managed key with a YAML path is tried")
+	userYAML, err := yaml.Marshal(overlay)
+	require.NoError(t, err)
+	spec.ExporterConfig = exporterConfig(t, string(userYAML))
+
+	data, err = RenderConfig(spec, Options{})
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &got))
+	require.Equal(t, want, got)
 }

@@ -56,7 +56,8 @@ const (
 	metricsPort = 9400
 )
 
-// RenderConfig builds the version 2 exporter config from the typed CR settings.
+// RenderConfig builds the version 2 exporter config from the typed CR settings and
+// merges the user's exporterConfig over it.
 func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error) {
 	settings := Resolve(spec, options)
 
@@ -129,6 +130,18 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 		config["sources"] = sources
 	}
 
+	exporterConfig, err := parseExporterConfig(spec)
+	if err != nil {
+		return nil, err
+	}
+	// The user's YAML can't change the managed keys, so set them back after the merge.
+	managed := managedValues(config, spec)
+	mergeConfig(config, exporterConfig)
+	for _, key := range managed {
+		setPath(config, key.path, key.value)
+	}
+	defaultPodLabelAllowlist(config)
+
 	data, err := yaml.Marshal(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the dcgm-exporter config: %w", err)
@@ -140,14 +153,4 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options Options) ([]byte, error)
 func ConfigHash(config []byte) string {
 	sum := sha256.Sum256(config)
 	return hex.EncodeToString(sum[:])
-}
-
-// CheckLegacyImageConfig returns an error if spec sets webConfig. Call it for exporters
-// before 4.10, which serve the probes on the metrics port over plain HTTP, so HTTPS would
-// fail them.
-func CheckLegacyImageConfig(spec *gpuv1.DCGMExporterSpec) error {
-	if spec.WebConfig != nil {
-		return fmt.Errorf("spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later; remove it or use a newer exporter image")
-	}
-	return nil
 }

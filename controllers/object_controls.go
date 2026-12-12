@@ -383,8 +383,7 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	"nvidia-dcgm-exporter-read-pods": func(config *gpuv1.ClusterPolicySpec) bool {
-		return config.DCGMExporter.IsKubernetesPodMetadataEnabled() ||
-			dcgmExporterEnvEnablesPodMetadata(config.DCGMExporter.Env)
+		return dcgmExporterNeedsPodRead(&config.DCGMExporter)
 	},
 }
 
@@ -1783,7 +1782,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	// Pod metadata enrichment reads from the Kubernetes API: RBAC is provisioned via the
 	// 0210/0310 assets, and this overrides the base asset's automountServiceAccountToken=false.
-	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
+	if dcgmExporterNeedsPodRead(&config.DCGMExporter) || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
@@ -1926,6 +1925,15 @@ func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
 		}
 	}
 	return false
+}
+
+// dcgmExporterNeedsPodRead reports whether the typed settings, the user env or the
+// exporter YAML turn on pod metadata enrichment, which reads Pods from the Kubernetes API.
+// The read-pods RBAC and the service account token mount must both follow it.
+func dcgmExporterNeedsPodRead(spec *gpuv1.DCGMExporterSpec) bool {
+	return spec.IsKubernetesPodMetadataEnabled() ||
+		dcgmExporterEnvEnablesPodMetadata(spec.Env) ||
+		dcgmexporter.ExporterConfigEnablesPodMetadata(spec)
 }
 
 // dcgmExporterEnvEnablesPodMetadata returns true if a user-provided env var turns

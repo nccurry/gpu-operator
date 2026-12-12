@@ -409,8 +409,9 @@ dcgmExporter:
     #   regex: (.+)
     #   targetLabel: namespace
     #   action: replace
-  # DCGM Exporter configuration
-  # This block is used to configure DCGM Exporter to emit a customized list of metrics.
+  # DCGM Exporter custom metrics CSV
+  # Deprecated for DCGM Exporter 4.10 and later: list the metrics inline in
+  # exporterConfig.metrics instead (see the example below). Older exporters still need it.
   # Use "name" to either point to an existing ConfigMap or to create a new one with a
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
@@ -433,6 +434,81 @@ dcgmExporter:
       # Clocks
       # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
+
+  # DCGM Exporter YAML (exporter 4.10 or later)
+  # exporterConfig holds DCGM Exporter config file settings. The Operator merges them over
+  # the config it generates. It keeps its own values for these keys:
+  # - always: version, server.listen_health, outputs.prometheus.type and
+  #   outputs.prometheus.listen
+  # - while hpcJobMapping is enabled: sources.hpc_jobs.mapping_dir
+  # - while webConfig is set: server.web_config_file
+  # With an older exporter image the Operator reports an error and leaves the exporter
+  # unchanged. Exporter env vars and args override this YAML.
+  # The Operator doesn't validate this YAML. Exporter Pods roll one node at a time by
+  # default: a Pod whose exporter rejects the YAML keeps restarting, Pods not yet replaced
+  # keep their loaded config until they restart, and fixing or removing the YAML rolls the
+  # Pods again.
+  # If this YAML points sources.dcgm.hostengine at the node's localhost, also set
+  # `hostNetwork: true`.
+  # Turning on sources.kubernetes.pod_uid or pod_labels.enabled in this YAML lets the
+  # exporter Pod read Pods from the Kubernetes API. Without pod_labels.allow, every label
+  # is allowed.
+  # Example. Its metrics list replaces the default one, and the CSV above, with inline
+  # metrics; an entry takes either "file" or "fields":
+  # exporterConfig:
+  #   observability:
+  #     logs:
+  #       format: json
+  #   metrics:
+  #     - name: default
+  #       every: 30s
+  #       fields:
+  #         - name: DCGM_FI_DEV_GPU_TEMP
+  #           prometheus_type: gauge
+  #           help: GPU temperature (in C).
+  #         - name: DCGM_FI_DEV_SM_CLOCK
+  #           prometheus_type: gauge
+  #           help: SM clock frequency (in MHz).
+  # End of the example.
+  #
+  # The Operator generates the config below with the default values and merges this YAML
+  # over it. Maps merge by key, and a list replaces the whole list: to change one entry
+  # in "metrics", copy all of it. Keys marked "managed" are set back to the Operator's
+  # value. Keys marked "from X" follow setting X. This is a reference only; don't
+  # uncomment it.
+  # Operator defaults:
+  # version: 2  # managed
+  # metrics:
+  #   - name: default
+  #     file: /etc/dcgm-exporter/default-counters.csv  # from config.name
+  #     every: 30s
+  #     enrichment:
+  #       kubernetes: auto
+  #       container: false
+  #       dra: false  # auto on the GPUCluster CRD
+  #       hpc_jobs: false  # from hpcJobMapping.enabled
+  # outputs:
+  #   prometheus:
+  #     type: prometheus  # managed
+  #     schema: dcgm/v1
+  #     listen: ":9400"  # managed
+  # server:
+  #   listen_health: ":9401"  # managed; 127.0.0.1:9401 with hostNetwork
+  # The Operator adds these sources when the settings named are on:
+  # sources:
+  #   dcgm:
+  #     hostengine: nvidia-dcgm:5555  # from dcgm.enabled; nvidia-dcgm-dra:5555 on GPUCluster
+  #   dra:
+  #     mode: kubernetes  # on the GPUCluster CRD
+  #   hpc_jobs:
+  #     mapping_dir: /var/lib/dcgm-exporter/job-mapping  # managed; from hpcJobMapping
+  #   kubernetes:
+  #     pod_uid: true  # from enablePodUID
+  #     pod_labels:
+  #       enabled: true  # from enablePodLabels
+  #       allow: [".*"]  # from podLabelAllowlistRegex
+  # End of the Operator defaults.
+  exporterConfig: {}
 gfd:
   enabled: true
   repository: nvcr.io/nvidia

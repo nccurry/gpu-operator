@@ -579,6 +579,9 @@ spec:
     config:
       name: {{ .Values.dcgmExporter.config.name }}
     {{- end }}
+    {{- with .Values.dcgmExporter.exporterConfig }}
+    exporterConfig: {{- toYaml . | nindent 6 }}
+    {{- end }}
     {{- if and (.Values.dcgmExporter.webConfig) (.Values.dcgmExporter.webConfig.name) }}
     webConfig:
       name: {{ .Values.dcgmExporter.webConfig.name }}
