@@ -196,6 +196,50 @@ operator:
 	}
 }
 
+// TestDaemonSetRollingUpdateValues checks the default and numeric Helm override in both CRs.
+func TestDaemonSetRollingUpdateValues(t *testing.T) {
+	testCases := map[string]struct {
+		values string
+		// want is the maxUnavailable string the CR must carry; a bare 2 would fail the CRD.
+		want string
+	}{
+		"default":    {want: ""},
+		"count":      {values: "daemonsets: {rollingUpdate: {maxUnavailable: 2}}", want: "2"},
+		"percentage": {values: "daemonsets: {rollingUpdate: {maxUnavailable: '25%'}}", want: "25%"},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				values += tc.values + "\n"
+
+				matches := 0
+				for _, doc := range helmTemplate(t, values) {
+					var cr struct {
+						metav1.TypeMeta
+						Spec struct {
+							Daemonsets struct {
+								RollingUpdate struct{ MaxUnavailable any }
+							}
+						}
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &cr))
+					if cr.Kind != kind {
+						continue
+					}
+					require.Equal(t, tc.want, cr.Spec.Daemonsets.RollingUpdate.MaxUnavailable)
+					matches++
+				}
+				require.Equal(t, 1, matches)
+			})
+		}
+	}
+}
+
 // TestDCGMExporterConfigValues checks that dcgmExporter.config selects the custom metrics
 // CSV and dcgmExporter.exporterConfig reaches the exporterConfig field.
 func TestDCGMExporterConfigValues(t *testing.T) {

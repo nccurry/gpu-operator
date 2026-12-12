@@ -25,7 +25,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -52,6 +51,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/daemonset"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
@@ -3932,35 +3932,14 @@ func transformVGPUManagerContainer(obj *appsv1.DaemonSet, config *gpuv1.ClusterP
 	return nil
 }
 
+// applyUpdateStrategyConfig applies the shared daemonsets update strategy to obj. It skips the
+// NVIDIA driver DaemonSet, which keeps OnDelete so the driver upgrade controller decides when
+// driver Pods restart.
 func applyUpdateStrategyConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec) error {
-	switch config.Daemonsets.UpdateStrategy {
-	case "OnDelete":
-		obj.Spec.UpdateStrategy = appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType}
-	case "RollingUpdate":
-		fallthrough
-	default:
-		// update config for RollingUpdate strategy
-		if config.Daemonsets.RollingUpdate == nil || config.Daemonsets.RollingUpdate.MaxUnavailable == "" {
-			return nil
-		}
-		if strings.HasPrefix(obj.Name, commonDriverDaemonsetName) {
-			// disallow setting RollingUpdate strategy with the driver container
-			return nil
-		}
-		var intOrString intstr.IntOrString
-		if strings.HasSuffix(config.Daemonsets.RollingUpdate.MaxUnavailable, "%") {
-			intOrString = intstr.IntOrString{Type: intstr.String, StrVal: config.Daemonsets.RollingUpdate.MaxUnavailable}
-		} else {
-			int64Val, err := strconv.ParseInt(config.Daemonsets.RollingUpdate.MaxUnavailable, 10, 32)
-			if err != nil {
-				return fmt.Errorf("failed to apply rolling update config: %s", err)
-			}
-			intOrString = intstr.IntOrString{Type: intstr.Int, IntVal: int32(int64Val)}
-		}
-		rollingUpdateSpec := appsv1.RollingUpdateDaemonSet{MaxUnavailable: &intOrString}
-		obj.Spec.UpdateStrategy = appsv1.DaemonSetUpdateStrategy{Type: appsv1.RollingUpdateDaemonSetStrategyType, RollingUpdate: &rollingUpdateSpec}
+	if strings.HasPrefix(obj.Name, commonDriverDaemonsetName) {
+		return nil
 	}
-	return nil
+	return daemonset.ApplyUpdateStrategy(&obj.Spec.UpdateStrategy, &config.Daemonsets)
 }
 
 func transformValidationInitContainer(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec) error {
