@@ -1,0 +1,5 @@
+{{- if and .Values.dcgmExporter.config .Values.dcgmExporter.config.name }}
+WARNING: dcgmExporter.config is deprecated for DCGM Exporter 4.10 and later. List the
+custom metrics inline in dcgmExporter.exporterConfig.metrics instead. Exporters before
+4.10 still need dcgmExporter.config.
+{{- end }}

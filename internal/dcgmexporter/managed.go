@@ -64,7 +64,7 @@ var managedSettings = []managedSetting{
 		env:  ConfigFileEnvName,
 		args: []string{"config-file"},
 		reason: "the config file for DCGM Exporter 4.10 and later; " +
-			"set exporter settings in spec.dcgmExporter.exporterConfig (Helm: dcgmExporter.config) instead",
+			"set exporter settings in spec.dcgmExporter.exporterConfig (Helm: dcgmExporter.exporterConfig) instead",
 		refuseEnv: true,
 		appliesTo: func(_ *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy },
 	},

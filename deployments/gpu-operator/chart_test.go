@@ -17,6 +17,7 @@
 package gpuoperator
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -194,28 +196,32 @@ operator:
 	}
 }
 
-// TestDCGMExporterConfigSplit checks that dcgmExporter.config keeps name, create and data
-// for the custom CSV and passes every other key to the exporterConfig field.
-func TestDCGMExporterConfigSplit(t *testing.T) {
-	csvValues := `name: custom-metrics, create: true, data: "DCGM_FI_DEV_GPU_TEMP, gauge, temperature"`
-	overlayValues := "observability: {logs: {format: json}}"
+// TestDCGMExporterConfigValues checks that dcgmExporter.config selects the custom metrics
+// CSV and dcgmExporter.exporterConfig reaches the exporterConfig field.
+func TestDCGMExporterConfigValues(t *testing.T) {
+	csvValues := `config: {name: custom-metrics, create: true, data: "DCGM_FI_DEV_GPU_TEMP, gauge, temperature"}`
+	overlayValues := "exporterConfig: {observability: {logs: {format: json}}}"
 	csvConfig := map[string]any{"name": "custom-metrics"}
 	overlay := map[string]any{"observability": map[string]any{"logs": map[string]any{"format": "json"}}}
 
 	testCases := map[string]struct {
-		config            string
+		exporterValues    string
 		wantConfig        any
 		wantExporterYAML  any
 		wantCSVConfigMaps int
 	}{
 		"no config":    {},
-		"CSV only":     {config: csvValues, wantConfig: csvConfig, wantCSVConfigMaps: 1},
-		"overlay only": {config: overlayValues, wantExporterYAML: overlay},
+		"CSV only":     {exporterValues: csvValues, wantConfig: csvConfig, wantCSVConfigMaps: 1},
+		"overlay only": {exporterValues: overlayValues, wantExporterYAML: overlay},
 		"CSV and overlay": {
-			config:            csvValues + ", " + overlayValues,
+			exporterValues:    csvValues + ", " + overlayValues,
 			wantConfig:        csvConfig,
 			wantExporterYAML:  overlay,
 			wantCSVConfigMaps: 1,
+		},
+		"exporter YAML under config is not passed on": {
+			exporterValues: "config: {name: custom-metrics, observability: {logs: {format: json}}}",
+			wantConfig:     csvConfig,
 		},
 	}
 
@@ -226,8 +232,8 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 				if kind == "GPUCluster" {
 					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
 				}
-				if tc.config != "" {
-					values += "dcgmExporter: {config: {" + tc.config + "}}\n"
+				if tc.exporterValues != "" {
+					values += "dcgmExporter: {" + tc.exporterValues + "}\n"
 				}
 
 				var exporter map[string]any
@@ -235,8 +241,7 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 				for _, doc := range helmTemplate(t, values) {
 					var object struct {
 						metav1.TypeMeta
-						Metadata metav1.ObjectMeta `json:"metadata"`
-						Spec     struct {
+						Spec struct {
 							DCGMExporter map[string]any `json:"dcgmExporter"`
 						} `json:"spec"`
 						Data map[string]string `json:"data"`
@@ -255,6 +260,33 @@ func TestDCGMExporterConfigSplit(t *testing.T) {
 				require.Equal(t, tc.wantCSVConfigMaps, csvConfigMaps)
 			})
 		}
+	}
+}
+
+// TestDCGMExporterConfigDeprecation checks that the install notes warn about
+// dcgmExporter.config only when it names a CSV ConfigMap.
+func TestDCGMExporterConfigDeprecation(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+	testCases := map[string]struct {
+		values      string
+		wantWarning bool
+	}{
+		"not set":        {values: "{}"},
+		"exporterConfig": {values: "dcgmExporter: {exporterConfig: {observability: {logs: {format: json}}}}"},
+		"CSV ConfigMap":  {values: "dcgmExporter: {config: {name: custom-metrics}}", wantWarning: true},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("helm", "install", "gpu-operator", ".", "--dry-run=client", "--values", "-")
+			cmd.Stdin = strings.NewReader(tc.values)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			_, notes, found := strings.Cut(string(out), "\nNOTES:\n")
+			require.True(t, found, string(out))
+			require.Equal(t, tc.wantWarning, strings.Contains(notes, "dcgmExporter.config is deprecated"), notes)
+		})
 	}
 }
 
@@ -334,6 +366,30 @@ func TestDCGMExporterConfigDefaults(t *testing.T) {
 	}, dcgmexporter.Options{RemoteHostEngine: "nvidia-dcgm:5555", EnableDRA: true})
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"sources": unmarshal(t, generated)["sources"]}, sources)
+}
+
+// TestDCGMExporterConfigExample checks that the exporterConfig example in values.yaml
+// replaces the CSV metrics file with inline fields, as its comment says.
+func TestDCGMExporterConfigExample(t *testing.T) {
+	data, err := os.ReadFile("values.yaml")
+	require.NoError(t, err)
+	example := commentedYAML(t, string(data), "metrics; an entry takes either \"file\" or \"fields\":",
+		"# End of the example.")
+	exporterConfig, err := json.Marshal(example["exporterConfig"])
+	require.NoError(t, err)
+
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{
+		MetricsConfig:  &gpuv1.DCGMExporterMetricsConfig{Name: "custom-metrics"},
+		ExporterConfig: &apiextensionsv1.JSON{Raw: exporterConfig},
+	}, dcgmexporter.Options{})
+	require.NoError(t, err)
+	config := unmarshal(t, generated)
+	metrics := config["metrics"].([]any)
+	require.Len(t, metrics, 1)
+	entry := metrics[0].(map[string]any)
+	require.NotContains(t, entry, "file")
+	require.Len(t, entry["fields"], 2)
+	require.Equal(t, example["exporterConfig"].(map[string]any)["observability"], config["observability"])
 }
 
 // commentedYAML parses the commented YAML lines between the lines that contain start and end.

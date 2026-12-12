@@ -1081,7 +1081,10 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
 	Env []EnvVar `json:"env,omitempty"`
 
-	// Optional: Custom metrics configuration for NVIDIA DCGM Exporter
+	// Optional: Custom metrics configuration for NVIDIA DCGM Exporter.
+	// Deprecated for DCGM Exporter 4.10 and later: list the metrics inline in exporterConfig
+	// under metrics[].fields instead. Older exporters still need this CSV. A metrics list in
+	// exporterConfig replaces the generated one that reads this CSV.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
@@ -1092,7 +1095,8 @@ type DCGMExporterSpec struct {
 	// It also keeps sources.hpc_jobs.mapping_dir when hpcJobMapping is enabled, and
 	// server.web_config_file when webConfig is set.
 	// Requires DCGM Exporter 4.10 or later; with an older image the reconcile fails.
-	// Exporter env vars and args override these settings.
+	// Exporter env vars and args override these settings. A metrics list here replaces the
+	// generated one; each entry takes either a CSV file or inline fields.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields
