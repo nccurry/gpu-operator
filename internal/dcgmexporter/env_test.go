@@ -223,3 +223,13 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 		})
 	}
 }
+
+func TestGeneratedFileDoesNotGrantPodAccess(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{
+		Image: "dcgm-exporter", Version: "4.10.0", Repository: "nvcr.io/nvidia/k8s",
+		EnablePodUID: new(true), Args: []string{"--kubernetes-enable-pod-uid=false"},
+	}
+	pods, configMap := APIAccess(spec)
+	assert.False(t, pods)
+	assert.False(t, configMap)
+}

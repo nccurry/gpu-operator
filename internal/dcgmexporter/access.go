@@ -29,7 +29,9 @@ import (
 // exporter flags. Disabling Kubernetes enrichment stops the Pod informer.
 func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	settings := Resolve(spec, Options{})
-	env := settings.MergeUserEnv(settings.Env(), spec.Env, logr.Discard())
+	image, _ := gpuv1.ImagePath(spec)
+	legacy := IsLegacyImage(image)
+	env := settings.ContainerEnv(spec, legacy, logr.Discard())
 
 	values := make(map[string]string, len(env))
 	for _, variable := range env {
@@ -88,7 +90,7 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	// An external file can enable the other feature. Preserve an explicit
 	// ClusterPolicy grant until both features are overridden. Selecting a
 	// file alone never authorizes Pod reads.
-	keepGrant := file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
+	keepGrant := legacy && file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
 	return useKubernetes && (readLabels || readUID || keepGrant), metrics != "" && metrics != "none"
 }
 
