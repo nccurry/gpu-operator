@@ -199,9 +199,10 @@ operator:
 // TestDCGMExporterConfigValues checks that dcgmExporter.config selects the custom metrics
 // CSV and dcgmExporter.exporterConfig reaches the exporterConfig field.
 func TestDCGMExporterConfigValues(t *testing.T) {
-	csvValues := `config: {name: custom-metrics, create: true, data: "DCGM_FI_DEV_GPU_TEMP, gauge, temperature"}`
+	csvValues := `config: {name: "0123", create: true, data: "DCGM_FI_DEV_GPU_TEMP, gauge, temperature"}`
 	overlayValues := "exporterConfig: {observability: {logs: {format: json}}}"
-	csvConfig := map[string]any{"name": "custom-metrics"}
+	// Kubernetes names stay strings even when YAML would parse them as numbers.
+	csvConfig := map[string]any{"name": "0123"}
 	overlay := map[string]any{"observability": map[string]any{"logs": map[string]any{"format": "json"}}}
 
 	testCases := map[string]struct {
@@ -220,7 +221,7 @@ func TestDCGMExporterConfigValues(t *testing.T) {
 			wantCSVConfigMaps: 1,
 		},
 		"exporter YAML under config is not passed on": {
-			exporterValues: "config: {name: custom-metrics, observability: {logs: {format: json}}}",
+			exporterValues: `config: {name: "0123", observability: {logs: {format: json}}}`,
 			wantConfig:     csvConfig,
 		},
 	}
@@ -244,13 +245,15 @@ func TestDCGMExporterConfigValues(t *testing.T) {
 						Spec struct {
 							DCGMExporter map[string]any `json:"dcgmExporter"`
 						} `json:"spec"`
-						Data map[string]string `json:"data"`
+						Metadata metav1.ObjectMeta `json:"metadata"`
+						Data     map[string]string `json:"data"`
 					}
 					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
 					switch {
 					case object.Kind == kind:
 						exporter = object.Spec.DCGMExporter
 					case object.Kind == "ConfigMap" && object.Data["dcgm-metrics.csv"] != "":
+						require.Equal(t, csvConfig["name"], object.Metadata.Name)
 						csvConfigMaps++
 					}
 				}

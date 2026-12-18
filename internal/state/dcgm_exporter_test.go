@@ -227,7 +227,7 @@ func TestDCGMExporterPodLabelAllowlistDefault(t *testing.T) {
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "0123"},
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -239,7 +239,7 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 
 	vol := findVolume(t, ds, "metrics-config")
 	require.NotNil(t, vol.ConfigMap)
-	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
+	assert.Equal(t, "0123", vol.ConfigMap.Name)
 	assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, vol.ConfigMap.Items)
 	var mounts []corev1.VolumeMount
 	for _, mount := range ds.Spec.Template.Spec.Containers[0].VolumeMounts {
