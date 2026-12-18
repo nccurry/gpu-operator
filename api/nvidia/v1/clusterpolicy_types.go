@@ -26,6 +26,7 @@ import (
 	upgrade_v1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -1080,10 +1081,26 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
 	Env []EnvVar `json:"env,omitempty"`
 
-	// Optional: Custom metrics configuration for NVIDIA DCGM Exporter
+	// Optional: Custom metrics configuration for NVIDIA DCGM Exporter.
+	// Deprecated for DCGM Exporter 4.10 and later: list the metrics inline in exporterConfig
+	// under metrics[].fields instead. Older exporters still need this CSV. A metrics list in
+	// exporterConfig replaces the generated one that reads this CSV.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Custom Metrics Configuration For DCGM Exporter"
 	MetricsConfig *DCGMExporterMetricsConfig `json:"config,omitempty"`
+
+	// Optional: DCGM Exporter config file settings, as an object, that the Operator merges
+	// over the config it generates. The Operator always keeps its own version,
+	// server.listen_health, outputs.prometheus.type and outputs.prometheus.listen.
+	// It also keeps sources.hpc_jobs.mapping_dir when hpcJobMapping is enabled, and
+	// server.web_config_file when webConfig is set.
+	// Requires DCGM Exporter 4.10 or later; with an older image the reconcile fails.
+	// Exporter env vars and args override these settings. A metrics list here replaces the
+	// generated one; each entry takes either a CSV file or inline fields.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	ExporterConfig *apiextensionsv1.JSON `json:"exporterConfig,omitempty"`
 
 	// Optional: Secret in the Operator namespace whose key holds the exporter web config
 	// (the Prometheus exporter-toolkit format, which sets TLS and basic auth), used to serve

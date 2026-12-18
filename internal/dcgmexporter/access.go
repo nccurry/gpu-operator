@@ -33,6 +33,15 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	legacy := IsLegacyImage(image)
 	env := settings.ContainerEnv(spec, legacy, logr.Discard())
 
+	// Native YAML overrides the generated defaults. RenderConfig reports parse errors.
+	config, _ := parseExporterConfig(spec)
+	if enabled, ok := lookup(config, "sources", "kubernetes", "pod_labels", "enabled").(bool); ok {
+		settings.EnablePodLabels = enabled
+	}
+	if enabled, ok := lookup(config, "sources", "kubernetes", "pod_uid").(bool); ok {
+		settings.EnablePodUID = enabled
+	}
+
 	values := make(map[string]string, len(env))
 	for _, variable := range env {
 		values[variable.Name] = exporterAccessValue(variable.Value, values)
