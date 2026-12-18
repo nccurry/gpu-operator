@@ -108,3 +108,14 @@ gpu-cluster
 {{- define "gpu-operator.allocatorAdmission" -}}
 {{- if or (.Capabilities.APIVersions.Has "resource.k8s.io/v1/DeviceClass") (.Capabilities.APIVersions.Has "resource.k8s.io/v1beta2/DeviceClass") (.Capabilities.APIVersions.Has "resource.k8s.io/v1beta1/DeviceClass") -}}true{{- end -}}
 {{- end -}}
+
+{{/* An incomplete Secret reference must not silently disable HTTPS. */}}
+{{- define "gpu-operator.dcgmExporterWebConfig" -}}
+{{- with .Values.dcgmExporter.webConfig }}
+{{- if or .name .key }}
+webConfig:
+  name: {{ required "dcgmExporter.webConfig.name is required when key is set" .name | quote }}
+  key: {{ required "dcgmExporter.webConfig.key is required when name is set" .key | quote }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -191,6 +191,10 @@ func TestDCGMExporterWebConfig(t *testing.T) {
 		wantWebConfig any
 	}{
 		"not set": {webConfig: "{name: \"\", key: \"\"}"},
+		"string values that resemble YAML scalars": {
+			webConfig:     `{name: "true", key: "0123"}`,
+			wantWebConfig: map[string]any{"name": "true", "key": "0123"},
+		},
 		"set": {
 			webConfig:     "{name: exporter-tls, key: web.yaml}",
 			wantWebConfig: map[string]any{"name": "exporter-tls", "key": "web.yaml"},
@@ -225,16 +229,18 @@ func TestDCGMExporterWebConfig(t *testing.T) {
 		}
 	}
 
-	t.Run("missing key", func(t *testing.T) {
-		if _, err := exec.LookPath("helm"); err != nil {
-			t.Skip("helm binary not found in PATH")
-		}
-		cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
-		cmd.Stdin = strings.NewReader("dcgmExporter: {webConfig: {name: exporter-tls}}\n")
-		out, err := cmd.CombinedOutput()
-		require.Error(t, err)
-		require.Contains(t, string(out), "dcgmExporter.webConfig.key is required")
-	})
+	for missing, value := range map[string]string{"key": "name: exporter-tls", "name": "key: web.yaml"} {
+		t.Run("missing "+missing, func(t *testing.T) {
+			if _, err := exec.LookPath("helm"); err != nil {
+				t.Skip("helm binary not found in PATH")
+			}
+			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+			cmd.Stdin = strings.NewReader("dcgmExporter: {webConfig: {" + value + "}}\n")
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "dcgmExporter.webConfig."+missing+" is required")
+		})
+	}
 }
 
 // helmTemplate renders the chart with values and returns its YAML documents.
