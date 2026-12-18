@@ -39,27 +39,48 @@ type manifestRenderer interface {
 
 // TestGPUClusterDaemonSetPodSecurityContext renders the shared setting through each operand.
 func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
-	states := map[string]func(*testing.T) manifestRenderer{
-		"standalone DCGM":    func(t *testing.T) manifestRenderer { return newTestDCGMState(t) },
-		"DCGM exporter":      func(t *testing.T) manifestRenderer { return newTestDCGMExporterState(t, false) },
-		"DRA plugin":         func(t *testing.T) manifestRenderer { return newTestDRAState(t) },
-		"DRA validator":      func(t *testing.T) manifestRenderer { return newTestDRAValidationState(t) },
-		"GPU config manager": func(t *testing.T) manifestRenderer { return newTestGPUConfigManagerState(t) },
+	states := map[string]struct {
+		newState   func(*testing.T) manifestRenderer
+		privileged []string
+	}{
+		"standalone DCGM": {
+			newState:   func(t *testing.T) manifestRenderer { return newTestDCGMState(t) },
+			privileged: []string{"nvidia-dcgm-ctr"},
+		},
+		"DCGM exporter": {
+			newState:   func(t *testing.T) manifestRenderer { return newTestDCGMExporterState(t, false) },
+			privileged: []string{"nvidia-dcgm-exporter-dra"},
+		},
+		"DRA plugin": {
+			newState:   func(t *testing.T) manifestRenderer { return newTestDRAState(t) },
+			privileged: []string{"driver-validation", "gpu-config", "gpus", "compute-domains"},
+		},
+		"DRA validator": {
+			newState: func(t *testing.T) manifestRenderer { return newTestDRAValidationState(t) },
+		},
+		"GPU config manager": {
+			newState:   func(t *testing.T) manifestRenderer { return newTestGPUConfigManagerState(t) },
+			privileged: []string{"driver-validation", "nvidia-gpu-config-manager"},
+		},
 	}
 
-	for name, newState := range states {
+	for name, tc := range states {
 		t.Run(name, func(t *testing.T) {
-			state := newState(t)
+			state := tc.newState(t)
 			cr := exporterCR(&gpuv1.DCGMExporterSpec{})
 			cr.Spec.DCGM = &gpuv1.DCGMSpec{Enabled: new(true)}
+			cr.Spec.DRADriver.ComputeDomains.Enabled = new(true)
 			cr.Spec.GPUConfigManager = &gpuv1.GPUConfigManagerSpec{Enabled: new(true)}
 			catalog := draSupportedCatalog()
 
 			objects, err := state.getManifestObjects(t.Context(), cr, catalog)
 			require.NoError(t, err)
 			original := findDaemonSet(t, objects).Spec.Template.Spec
+			assert.Nil(t, original.SecurityContext)
 
 			cr.Spec.Daemonsets.PodSecurityContext = &corev1.PodSecurityContext{
+				RunAsUser:          new(int64(1000)),
+				SELinuxOptions:     &corev1.SELinuxOptions{Type: "spc_t", Level: "s0"},
 				FSGroup:            new(int64(2000)),
 				SupplementalGroups: []int64{3000},
 			}
@@ -69,6 +90,7 @@ func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
 			assert.Equal(t, cr.Spec.Daemonsets.PodSecurityContext, configured.SecurityContext)
 			assert.Equal(t, original.Containers, configured.Containers)
 			assert.Equal(t, original.InitContainers, configured.InitContainers)
+			checkContainerPrivileges(t, configured, tc.privileged)
 
 			// Persist the DaemonSet the way a sync does, so it carries the hash annotation.
 			k8sClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).Build()
@@ -92,5 +114,26 @@ func TestGPUClusterDaemonSetPodSecurityContext(t *testing.T) {
 			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cleared), persisted))
 			assert.Equal(t, original, persisted.Spec.Template.Spec)
 		})
+	}
+}
+
+// Comparing two renders alone would miss a container override lost in both.
+func checkContainerPrivileges(t *testing.T, pod corev1.PodSpec, privileged []string) {
+	t.Helper()
+	contexts := make(map[string]*corev1.SecurityContext)
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for _, c := range containers {
+			contexts[c.Name] = c.SecurityContext
+		}
+	}
+
+	for _, name := range privileged {
+		sc := contexts[name]
+		require.NotNil(t, sc, name)
+		assert.Equal(t, new(true), sc.Privileged, name)
+		switch name {
+		case "driver-validation", "gpu-config", "nvidia-gpu-config-manager":
+			assert.Equal(t, new(int64(0)), sc.RunAsUser, name)
+		}
 	}
 }
