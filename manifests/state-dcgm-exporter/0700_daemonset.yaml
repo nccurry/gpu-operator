@@ -207,7 +207,7 @@ spec:
       {{- if .MetricsConfigName }}
       - name: metrics-config
         configMap:
-          name: {{ .MetricsConfigName }}
+          name: {{ .MetricsConfigName | quote }}
           items:
           - key: {{ .MetricsConfigKey }}
             path: {{ .MetricsConfigKey }}
