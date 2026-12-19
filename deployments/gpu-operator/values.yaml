@@ -461,7 +461,8 @@ dcgmExporter:
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
 
   # DCGM Exporter YAML (exporter 4.10 or later)
-  # Keep passwords and private keys out of exporterConfig. The Operator writes it to a ConfigMap.
+  # The Operator writes exporterConfig to a ConfigMap. Keep passwords, private keys,
+  # OTLP authorization headers and URLs containing credentials out of this field.
   # Use webConfig to mount a Secret for the metrics server.
   # exporterConfig holds DCGM Exporter config file settings. The Operator merges them over
   # the config it generates. It keeps its own values for these keys:
@@ -477,9 +478,27 @@ dcgmExporter:
   # Pods again.
   # If this YAML points sources.dcgm.hostengine at the node's localhost, also set
   # `hostNetwork: true`.
-  # Turning on sources.kubernetes.pod_uid or pod_labels.enabled in this YAML lets the
-  # exporter Pod read Pods from the Kubernetes API. Without pod_labels.allow, every label
-  # is allowed.
+  # With Kubernetes enrichment enabled, ClusterPolicy grants Pod reads for
+  # sources.kubernetes.pod_uid and pod_labels.enabled. Starting with exporter 4.11,
+  # virtual_gpus also requires Pod reads. Per-process attribution needs hostPID.
+  # Without pod_labels.allow, every label is allowed.
+  # When rolling back the image, remove settings the older exporter cannot read
+  # in the same Helm upgrade. For example, 4.10 rejects sources.dcgm.watch.on_unsupported.
+  #
+  # Exporter 4.11 can send embedded DCGM logs to an HTTPS collector that accepts
+  # unauthenticated requests. The exporter must trust the server certificate.
+  # exporterConfig:
+  #   sources:
+  #     dcgm:
+  #       embedded_log:
+  #         level: info
+  #         outputs: [{output: collector}]
+  #   outputs:
+  #     collector:
+  #       type: otlp
+  #       schema: nvidia/v1alpha1
+  #       endpoint: https://collector.example.com/v1/logs
+  #
   # Example. Its metrics list replaces the default one, and the CSV above, with inline
   # metrics; an entry takes either "file" or "fields":
   # exporterConfig:
