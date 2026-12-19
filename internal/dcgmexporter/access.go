@@ -14,38 +14,40 @@
 # limitations under the License.
 **/
 
-package controllers
+package dcgmexporter
 
 import (
 	"strconv"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
+	"github.com/go-logr/logr"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-// dcgmExporterAccess follows the container's environment order, then applies
-// exporter flags. Only metadata needs cluster-wide Pod reads.
-func dcgmExporterAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
-	container := &corev1.Container{Env: []corev1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}}}
-	if spec.IsPodLabelsEnabled() {
-		setContainerEnv(container, DCGMExporterPodLabelsEnvName, "true")
-	}
-	if spec.IsPodUIDEnabled() {
-		setContainerEnv(container, DCGMExporterPodUIDEnvName, "true")
-	}
-	for _, env := range spec.Env {
-		setContainerEnv(container, env.Name, env.Value)
-	}
+// APIAccess follows the container's environment order, then applies
+// exporter flags. Disabling Kubernetes enrichment stops the Pod informer.
+func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
+	settings := Resolve(spec, Options{})
+	env := settings.MergeUserEnv(settings.Env(), spec.Env, logr.Discard())
 
-	values := make(map[string]string, len(container.Env))
-	for _, env := range container.Env {
-		values[env.Name] = exporterAccessValue(env.Value, values)
+	values := make(map[string]string, len(env))
+	for _, variable := range env {
+		values[variable.Name] = exporterAccessValue(variable.Value, values)
 	}
-	labels, labelsSet := values[DCGMExporterPodLabelsEnvName]
-	uid, uidSet := values[DCGMExporterPodUIDEnvName]
-	metrics := values[DCGMExporterConfigMapDataEnvName]
+	labels, labelsSet := values[PodLabelsEnvName]
+	uid, uidSet := values[PodUIDEnvName]
+	if !labelsSet {
+		labels = strconv.FormatBool(settings.EnablePodLabels)
+	}
+	if !uidSet {
+		uid = strconv.FormatBool(settings.EnablePodUID)
+	}
+	kubernetes, set := values["DCGM_EXPORTER_KUBERNETES"]
+	if !set {
+		kubernetes = "true"
+	}
+	metrics := values["DCGM_EXPORTER_CONFIGMAP_DATA"]
 
 	file := values["DCGM_EXPORTER_CONFIG_FILE"]
 	for i := 0; i < len(spec.Args); i++ {
@@ -62,6 +64,8 @@ func dcgmExporterAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 			labels, labelsSet = exporterAccessValue(value, values), true
 		case "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid":
 			uid, uidSet = exporterAccessValue(value, values), true
+		case "--kubernetes", "-kubernetes", "-k", "--k":
+			kubernetes = exporterAccessValue(value, values)
 		case "--config-file", "-config-file", "--configmap-data", "-configmap-data", "-m", "--m":
 			if !assigned {
 				if i+1 == len(spec.Args) {
@@ -78,13 +82,14 @@ func dcgmExporterAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 		}
 	}
 
+	useKubernetes, _ := strconv.ParseBool(kubernetes)
 	readLabels, _ := strconv.ParseBool(labels)
 	readUID, _ := strconv.ParseBool(uid)
 	// An external file can enable the other feature. Preserve an explicit
 	// ClusterPolicy grant until both features are overridden. Selecting a
 	// file alone never authorizes Pod reads.
 	keepGrant := file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
-	return readLabels || readUID || keepGrant, metrics != "" && metrics != DCGMExporterUndefinedConfigMapData
+	return useKubernetes && (readLabels || readUID || keepGrant), metrics != "" && metrics != "none"
 }
 
 // Resolve a direct kubelet reference only when its value is known. Unknown
