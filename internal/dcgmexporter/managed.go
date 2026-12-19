@@ -63,6 +63,12 @@ var managedSettings = []managedSetting{
 			"set hpcJobMapping.directory instead",
 		appliesTo: func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
 	},
+	{
+		env:       "DCGM_EXPORTER_WEB_CONFIG_FILE",
+		args:      []string{"web-config-file"},
+		reason:    "the web config file from webConfig for DCGM Exporter 4.10 and later",
+		appliesTo: func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
+	},
 }
 
 func managedFor(spec *gpuv1.DCGMExporterSpec, legacy bool) []managedSetting {
@@ -94,6 +100,10 @@ func dropManagedEnv(spec *gpuv1.DCGMExporterSpec, legacy bool) (kept []gpuv1.Env
 // that is refused instead of dropped. The exporter parses flags with one or two leading
 // dashes, and with the value either in the same arg after = or in the next arg.
 func CheckManaged(spec *gpuv1.DCGMExporterSpec, legacy bool) error {
+	if sm := spec.ServiceMonitor; sm != nil && sm.IsEnabled() && sm.BasicAuth != nil && sm.Scheme.String() != "https" {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth requires HTTPS; set dcgmExporter.serviceMonitor.scheme to https")
+	}
+
 	managed := managedFor(spec, legacy)
 	for _, arg := range spec.Args {
 		if !strings.HasPrefix(arg, "-") {
