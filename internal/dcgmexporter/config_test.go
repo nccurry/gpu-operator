@@ -329,3 +329,30 @@ func exporterConfig(t *testing.T, yamlText string) *apiextensionsv1.JSON {
 	require.NoError(t, err)
 	return &apiextensionsv1.JSON{Raw: data}
 }
+
+func TestNativePodAccess(t *testing.T) {
+	const virtual = "sources: {kubernetes: {virtual_gpus: true}}"
+	const disabled = "sources: {kubernetes: {pod_uid: true}}\nmetrics: [{enrichment: {kubernetes: false}}]"
+	for name, tc := range map[string]struct {
+		config string
+		env    []gpuv1.EnvVar
+		args   []string
+		pods   bool
+	}{
+		"virtual GPUs":                      {config: virtual, pods: true},
+		"environment disables virtual GPUs": {config: virtual, env: []gpuv1.EnvVar{{Name: "KUBERNETES_VIRTUAL_GPUS", Value: "false"}}},
+		"flag disables Kubernetes":          {config: virtual, args: []string{"--kubernetes=false"}},
+		"disabled enrichment":               {config: disabled},
+		"quoted switch":                     {config: virtual + "\nmetrics: [{enrichment: {kubernetes: ' False '}}]"},
+		"environment enables Kubernetes":    {config: disabled, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}}, pods: true},
+		"flag enables Kubernetes":           {config: disabled, args: []string{"-k"}, pods: true},
+		"auto enrichment":                   {config: virtual + "\nmetrics: [{enrichment: {kubernetes: auto}}]", pods: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.DCGMExporterSpec{Image: "dcgm-exporter", Version: "4.11.0", ExporterConfig: exporterConfig(t, tc.config), Env: tc.env, Args: tc.args}
+			pods, configMap := APIAccess(spec)
+			require.Equal(t, tc.pods, pods)
+			require.False(t, configMap)
+		})
+	}
+}
