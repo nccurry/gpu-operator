@@ -52,6 +52,11 @@ func IsLegacyImage(image string) bool {
 // gets the version 2 config, and an older exporter would then fail its probes, so callers
 // log a warning.
 func ImageMode(image string) (legacy, versionKnown bool) {
+	return exporterBefore(image, 4, 10)
+}
+
+// As with the config file, assume current behavior for unversioned images.
+func exporterBefore(image string, targetMajor, targetMinor int) (before, versionKnown bool) {
 	reference, err := ref.New(image)
 	if err != nil {
 		return false, false
@@ -68,5 +73,5 @@ func ImageMode(image string) (legacy, versionKnown bool) {
 	}
 	majorVersion, _ := strconv.Atoi(major)
 	minorVersion, _ := strconv.Atoi(minor)
-	return majorVersion < 4 || (majorVersion == 4 && minorVersion < 10), true
+	return majorVersion < targetMajor || (majorVersion == targetMajor && minorVersion < targetMinor), true
 }

@@ -1911,10 +1911,31 @@ func TestDCGMExporterAccessOverrides(t *testing.T) {
 	disabled := []gpuv1.EnvVar{{Name: config, Value: "ns:metrics"}, {Name: config, Value: "none"}}
 
 	for name, tc := range map[string]struct {
+		version          string
 		env              []gpuv1.EnvVar
 		args             []string
 		uid, pods, token bool
 	}{
+		"legacy virtual GPUs use the kubelet only": {
+			args: []string{"--kubernetes-virtual-gpus"},
+		},
+		"4.10 virtual GPUs use the kubelet only": {
+			version: "4.8.0-4.10.0-distroless", args: []string{"--kubernetes-virtual-gpus"},
+		},
+		"virtual GPU environment": {
+			version: "4.11.0",
+			env:     []gpuv1.EnvVar{{Name: "KUBERNETES_VIRTUAL_GPUS", Value: "true"}},
+			pods:    true, token: true,
+		},
+		"virtual GPU flag": {
+			version: "4.8.0-4.11.0-distroless",
+			args:    []string{"--kubernetes-virtual-gpus"}, pods: true, token: true,
+		},
+		"virtual GPU flag overrides environment": {
+			version: "4.11.0",
+			env:     []gpuv1.EnvVar{{Name: "KUBERNETES_VIRTUAL_GPUS", Value: "true"}},
+			args:    []string{"--kubernetes-virtual-gpus=false"},
+		},
 		"disabled Kubernetes keeps only ConfigMap access": {
 			uid: true, args: []string{"-k=false", "-m=ns:metrics"}, token: true,
 		},
@@ -1948,8 +1969,11 @@ func TestDCGMExporterAccessOverrides(t *testing.T) {
 		"unresolved reference":                {env: []gpuv1.EnvVar{{Name: uid, Value: "$(UNKNOWN)"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.version == "" {
+				tc.version = "4.9.0"
+			}
 			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
-				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: tc.version,
 				EnablePodUID: &tc.uid, Env: tc.env, Args: tc.args,
 			}}
 			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
