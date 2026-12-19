@@ -1911,6 +1911,16 @@ func TestDCGMExporterAccessOverrides(t *testing.T) {
 		args             []string
 		uid, pods, token bool
 	}{
+		"disabled Kubernetes keeps only ConfigMap access": {
+			uid: true, args: []string{"-k=false", "-m=ns:metrics"}, token: true,
+		},
+		"disabled Kubernetes environment": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "false"}},
+		},
+		"Kubernetes flag restores access": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "false"}},
+			args: []string{"--kubernetes"}, pods: true, token: true,
+		},
 		"file can still enable labels": {
 			uid: true, args: []string{"--config-file=/exporter.yaml", "--kubernetes-enable-pod-uid=false"},
 			pods: true, token: true,

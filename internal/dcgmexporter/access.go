@@ -26,7 +26,7 @@ import (
 )
 
 // APIAccess follows the container's environment order, then applies
-// exporter flags. Only metadata needs cluster-wide Pod reads.
+// exporter flags. Disabling Kubernetes enrichment stops the Pod informer.
 func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	settings := Resolve(spec, Options{})
 	env := settings.MergeUserEnv(settings.Env(), spec.Env, logr.Discard())
@@ -42,6 +42,10 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	}
 	if !uidSet {
 		uid = strconv.FormatBool(settings.EnablePodUID)
+	}
+	kubernetes, set := values["DCGM_EXPORTER_KUBERNETES"]
+	if !set {
+		kubernetes = "true"
 	}
 	metrics := values["DCGM_EXPORTER_CONFIGMAP_DATA"]
 
@@ -60,6 +64,8 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 			labels, labelsSet = exporterAccessValue(value, values), true
 		case "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid":
 			uid, uidSet = exporterAccessValue(value, values), true
+		case "--kubernetes", "-kubernetes", "-k", "--k":
+			kubernetes = exporterAccessValue(value, values)
 		case "--config-file", "-config-file", "--configmap-data", "-configmap-data", "-m", "--m":
 			if !assigned {
 				if i+1 == len(spec.Args) {
@@ -76,13 +82,14 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 		}
 	}
 
+	useKubernetes, _ := strconv.ParseBool(kubernetes)
 	readLabels, _ := strconv.ParseBool(labels)
 	readUID, _ := strconv.ParseBool(uid)
 	// An external file can enable the other feature. Preserve an explicit
 	// ClusterPolicy grant until both features are overridden. Selecting a
 	// file alone never authorizes Pod reads.
 	keepGrant := file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
-	return readLabels || readUID || keepGrant, metrics != "" && metrics != "none"
+	return useKubernetes && (readLabels || readUID || keepGrant), metrics != "" && metrics != "none"
 }
 
 // Resolve a direct kubelet reference only when its value is known. Unknown
