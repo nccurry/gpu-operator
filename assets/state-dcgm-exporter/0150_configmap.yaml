@@ -1,0 +1,14 @@
+# The Operator applies these files in name order. This ConfigMap comes before the RBAC
+# files, so a ClusterPolicy that fails the exporter checks (a refused env var or arg, or a
+# same-name ConfigMap the Operator does not own) stops the reconcile before the RBAC steps
+# can remove access that running exporter Pods still use.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-dcgm-exporter-generated-config
+  namespace: "FILLED BY THE OPERATOR"
+  labels:
+    app: nvidia-dcgm-exporter
+    app.kubernetes.io/component: nvidia-dcgm-exporter
+# The Operator fills in the generated exporter config for exporter 4.10 and later.
+data: {}

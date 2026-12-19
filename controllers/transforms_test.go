@@ -41,6 +41,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
@@ -1464,6 +1465,190 @@ func TestTransformDCGMExporterOldCollectorsPath(t *testing.T) {
 			err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
 			require.NoError(t, err)
 			require.Equal(t, tc.expected, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], "DCGM_EXPORTER_COLLECTORS"))
+		})
+	}
+}
+
+// TestTransformDCGMExporterConfigModes checks that exporters before 4.10 keep the asset's
+// env vars and /health probes, and that later exporters read the generated config file
+// and use the health listener.
+func TestTransformDCGMExporterConfigModes(t *testing.T) {
+	data, err := os.ReadFile("../assets/state-dcgm-exporter/0800_daemonset.yaml")
+	require.NoError(t, err)
+	asset := &appsv1.DaemonSet{}
+	require.NoError(t, yaml.Unmarshal(data, asset))
+
+	tests := map[string]struct {
+		version     string
+		hostNetwork bool
+		hpc         bool
+		env         []gpuv1.EnvVar
+		args        []string
+		wantErr     string
+		wantLegacy  bool
+		wantEnv     map[string]string
+	}{
+		"4.9 keeps the env vars": {
+			version:    "4.9.0",
+			wantLegacy: true,
+			wantEnv: map[string]string{
+				"DCGM_EXPORTER_LISTEN":        ":9400",
+				"DCGM_EXPORTER_KUBERNETES":    "true",
+				"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
+			},
+		},
+		"4.8 keeps the env vars": {
+			version:    "4.6.0-4.8.3-ubuntu22.04",
+			wantLegacy: true,
+			wantEnv:    map[string]string{"DCGM_EXPORTER_LISTEN": ":9400", "DCGM_EXPORTER_KUBERNETES": "true"},
+		},
+		"4.9 on the host network": {
+			version:     "4.7.0-4.9.0-distroless",
+			hostNetwork: true,
+			wantLegacy:  true,
+			wantEnv:     map[string]string{"DCGM_EXPORTER_LISTEN": ":9400"},
+		},
+		"4.10 reads the config file": {
+			version: "4.10.0",
+			wantEnv: map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
+		"4.10 on the host network": {
+			version:     "4.10.0",
+			hostNetwork: true,
+			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
+		"4.9 drops managed user env vars": {
+			version:    "4.9.0",
+			hpc:        true,
+			wantLegacy: true,
+			env: []gpuv1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
+				{Name: dcgmexporter.ConfigFileEnvName, Value: "/tmp/user.yaml"},
+			},
+			wantEnv: map[string]string{
+				"DCGM_EXPORTER_LISTEN":         ":9400",
+				"DCGM_EXPORTER_INTERVAL":       "10000",
+				"DCGM_HPC_JOB_MAPPING_DIR":     gpuv1.DefaultDCGMJobMappingDir,
+				dcgmexporter.ConfigFileEnvName: "/tmp/user.yaml",
+			},
+		},
+		"4.9 keeps the HPC directory while HPC job mapping is off": {
+			version:    "4.9.0",
+			wantLegacy: true,
+			env:        []gpuv1.EnvVar{{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"}},
+			args:       []string{"--hpc-job-mapping-dir", "/custom/hpc"},
+			wantEnv:    map[string]string{"DCGM_HPC_JOB_MAPPING_DIR": "/custom/hpc"},
+		},
+		"4.9 refuses a listen arg": {
+			version: "4.9.0", args: []string{"-a", ":9600"}, wantErr: `remove the dcgm-exporter arg "-a"`,
+		},
+		"4.9 refuses an HPC directory arg while HPC job mapping is on": {
+			version: "4.9.0", hpc: true, args: []string{"--hpc-job-mapping-dir=/custom/hpc"},
+			wantErr: `remove the dcgm-exporter arg "--hpc-job-mapping-dir=/custom/hpc"`,
+		},
+		"4.10 drops managed user env vars": {
+			version: "4.10.0",
+			hpc:     true,
+			env: []gpuv1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
+			},
+			wantEnv: map[string]string{
+				"DCGM_EXPORTER_INTERVAL":       "10000",
+				dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
+			},
+		},
+		"4.10 refuses a config file env var": {
+			version: "4.10.0",
+			env:     []gpuv1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/tmp/user.yaml"}},
+			wantErr: "remove the dcgm-exporter env var DCGM_EXPORTER_CONFIG_FILE",
+		},
+		"4.10 refuses a listen arg": {
+			version: "4.10.0", args: []string{"--address", ":9600"}, wantErr: `remove the dcgm-exporter arg "--address"`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{
+				DCGM: gpuv1.DCGMSpec{Enabled: new(true)},
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:    "nvcr.io/nvidia/k8s",
+					Image:         "dcgm-exporter",
+					Version:       test.version,
+					HostNetwork:   &test.hostNetwork,
+					Env:           test.env,
+					Args:          test.args,
+					HPCJobMapping: &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
+				},
+				Validator: gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"},
+			}
+			ds := asset.DeepCopy()
+			err := TransformDCGMExporter(ds, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			podSpec := ds.Spec.Template.Spec
+			container := podSpec.Containers[0]
+			require.Equal(t, test.hostNetwork, podSpec.HostNetwork)
+			for name, value := range test.wantEnv {
+				require.Equal(t, value, getContainerEnv(&container, name), "env var %s", name)
+			}
+
+			if test.wantLegacy {
+				// Legacy images run the asset's container settings unchanged.
+				expected := asset.Spec.Template.Spec.Containers[0]
+				require.Equal(t, expected.Ports, container.Ports)
+				require.Equal(t, expected.StartupProbe, container.StartupProbe)
+				require.Equal(t, expected.LivenessProbe, container.LivenessProbe)
+				require.Equal(t, expected.ReadinessProbe, container.ReadinessProbe)
+				require.NotContains(t, ds.Spec.Template.Annotations, dcgmexporter.ConfigHashAnnotation)
+				if _, ok := test.wantEnv[dcgmexporter.ConfigFileEnvName]; !ok {
+					require.Empty(t, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
+				}
+				return
+			}
+
+			legacyEnv := dcgmexporter.Resolve(&spec.DCGMExporter, dcgmExporterOptions(spec)).Env()
+			for _, e := range legacyEnv {
+				if _, ok := test.wantEnv[e.Name]; !ok && e.Name != "NODE_NAME" {
+					require.Empty(t, getContainerEnv(&container, e.Name), "env var %s overrides the config file", e.Name)
+				}
+			}
+
+			configYAML, err := dcgmExporterConfig(spec)
+			require.NoError(t, err)
+			require.Equal(t, dcgmexporter.ConfigHash(configYAML), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
+			require.Contains(t, podSpec.Volumes, corev1.Volume{
+				Name: "generated-config",
+				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: dcgmexporter.ConfigMapName},
+				}},
+			})
+			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+				Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
+			})
+
+			require.Equal(t, []corev1.ContainerPort{
+				{Name: "metrics", ContainerPort: 9400},
+				{Name: "health", ContainerPort: 9401},
+			}, container.Ports)
+			host := ""
+			if test.hostNetwork {
+				host = "127.0.0.1"
+			}
+			healthGet := func(path string) corev1.ProbeHandler {
+				return corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromString("health"), Host: host}}
+			}
+			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/healthz"), PeriodSeconds: 5, FailureThreshold: 60}, container.StartupProbe)
+			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/healthz"), PeriodSeconds: 5}, container.LivenessProbe)
+			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/readyz")}, container.ReadinessProbe)
 		})
 	}
 }

@@ -26,10 +26,12 @@ import (
 )
 
 // APIAccess follows the container's environment order, then applies
-// exporter flags. Disabling Kubernetes enrichment stops the Pod informer.
+// exporter flags. The Pod informer also serves virtual GPU attribution.
 func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	settings := Resolve(spec, Options{})
-	env := settings.MergeUserEnv(settings.Env(), spec.Env, logr.Discard())
+	image, _ := gpuv1.ImagePath(spec)
+	legacy := IsLegacyImage(image)
+	env := settings.ContainerEnv(spec, legacy, logr.Discard())
 
 	values := make(map[string]string, len(env))
 	for _, variable := range env {
@@ -43,6 +45,7 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	if !uidSet {
 		uid = strconv.FormatBool(settings.EnablePodUID)
 	}
+	virtual := values["KUBERNETES_VIRTUAL_GPUS"]
 	kubernetes, set := values["DCGM_EXPORTER_KUBERNETES"]
 	if !set {
 		kubernetes = "true"
@@ -64,6 +67,8 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 			labels, labelsSet = exporterAccessValue(value, values), true
 		case "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid":
 			uid, uidSet = exporterAccessValue(value, values), true
+		case "--kubernetes-virtual-gpus", "-kubernetes-virtual-gpus":
+			virtual = exporterAccessValue(value, values)
 		case "--kubernetes", "-kubernetes", "-k", "--k":
 			kubernetes = exporterAccessValue(value, values)
 		case "--config-file", "-config-file", "--configmap-data", "-configmap-data", "-m", "--m":
@@ -83,13 +88,19 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	}
 
 	useKubernetes, _ := strconv.ParseBool(kubernetes)
+	readVirtual, _ := strconv.ParseBool(virtual)
+	// Before 4.11, virtual GPU attribution used only the kubelet socket.
+	if readVirtual {
+		older, _ := exporterBefore(image, 4, 11)
+		readVirtual = !older
+	}
 	readLabels, _ := strconv.ParseBool(labels)
 	readUID, _ := strconv.ParseBool(uid)
 	// An external file can enable the other feature. Preserve an explicit
 	// ClusterPolicy grant until both features are overridden. Selecting a
 	// file alone never authorizes Pod reads.
-	keepGrant := file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
-	return useKubernetes && (readLabels || readUID || keepGrant), metrics != "" && metrics != "none"
+	keepGrant := legacy && file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
+	return useKubernetes && (readLabels || readUID || readVirtual || keepGrant), metrics != "" && metrics != "none"
 }
 
 // Resolve a direct kubelet reference only when its value is known. Unknown
