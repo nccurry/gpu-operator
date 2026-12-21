@@ -21,6 +21,9 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
@@ -110,12 +113,44 @@ func dropManagedEnv(spec *gpuv1.DCGMExporterSpec, legacy bool) (kept []gpuv1.Env
 	return kept, dropped
 }
 
-// CheckManaged returns an error if spec.Args set a managed setting, or spec.Env sets one
-// that is refused instead of dropped. The exporter parses flags with one or two leading
-// dashes, and with the value either in the same arg after = or in the next arg.
+func checkBasicAuthSelector(field string, ref corev1.SecretKeySelector) error {
+	if len(validation.IsDNS1123Subdomain(ref.Name)) != 0 {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth.%s.name must be a valid Secret name", field)
+	}
+	if len(validation.IsConfigMapKey(ref.Key)) != 0 {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth.%s.key must be a valid Secret key", field)
+	}
+	return nil
+}
+
+func checkServiceMonitor(spec *gpuv1.DCGMExporterSpec) error {
+	sm := spec.ServiceMonitor
+	if sm == nil || !sm.IsEnabled() {
+		return nil
+	}
+
+	scheme := sm.Scheme.String()
+	if sm.BasicAuth != nil {
+		if scheme != "https" {
+			return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth requires HTTPS; set dcgmExporter.serviceMonitor.scheme to https")
+		}
+		if err := checkBasicAuthSelector("username", sm.BasicAuth.Username); err != nil {
+			return err
+		}
+		return checkBasicAuthSelector("password", sm.BasicAuth.Password)
+	}
+
+	// The Operator cannot infer the protocol from a reference to a web config Secret.
+	if spec.WebConfig != nil && scheme != "http" && scheme != "https" {
+		return fmt.Errorf("set dcgmExporter.serviceMonitor.scheme to http or https to match dcgmExporter.webConfig")
+	}
+	return nil
+}
+
+// CheckManaged validates the scrape configuration and rejects overrides of managed settings.
 func CheckManaged(spec *gpuv1.DCGMExporterSpec, legacy bool) error {
-	if sm := spec.ServiceMonitor; sm != nil && sm.IsEnabled() && sm.BasicAuth != nil && sm.Scheme.String() != "https" {
-		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth requires HTTPS; set dcgmExporter.serviceMonitor.scheme to https")
+	if err := checkServiceMonitor(spec); err != nil {
+		return err
 	}
 
 	managed := managedFor(spec, legacy)

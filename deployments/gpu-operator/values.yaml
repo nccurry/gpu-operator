@@ -400,8 +400,9 @@ dcgmExporter:
   #   - "^kueue\\.x-k8s\\.io/.*$"
   # Secret in the Operator namespace whose key holds the exporter web config, which turns on
   # TLS, basic auth or both for the metrics port. Requires exporter 4.10 or later. The Operator mounts the whole Secret
-  # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there. Also set
-  # serviceMonitor.scheme: https and, for a certificate from a private CA,
+  # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there.
+  # With webConfig and an enabled ServiceMonitor, set serviceMonitor.scheme explicitly
+  # before upgrading. Use http for plain HTTP or https for TLS. For a private CA, set
   # serviceMonitor.tlsConfig. Anyone who can edit the ClusterPolicy or GPUCluster can mount
   # any Secret in the Operator namespace this way, or send one through serviceMonitor
   # basicAuth, so limit edit access to people who may read those Secrets.
@@ -414,7 +415,8 @@ dcgmExporter:
     internalTrafficPolicy: Cluster
   # serviceMonitor also takes scheme, tlsConfig and basicAuth, which are copied to the
   # ServiceMonitor endpoint. Set scheme: https when the web config turns on TLS.
-  # Basic authentication requires HTTPS so credentials stay encrypted in transit.
+  # Basic authentication requires HTTPS and a Secret name and key for each of
+  # basicAuth.username and basicAuth.password.
   serviceMonitor:
     enabled: true
     interval: 15s

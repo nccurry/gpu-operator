@@ -22,6 +22,7 @@ import (
 
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -195,7 +196,10 @@ func TestManagedYAMLKeys(t *testing.T) {
 func TestServiceMonitorBasicAuthRequiresHTTPS(t *testing.T) {
 	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{
 		ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
-		BasicAuth:            &promv1.BasicAuth{},
+		BasicAuth: &promv1.BasicAuth{
+			Username: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "login"}, Key: "user"},
+			Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "login"}, Key: "pass"},
+		},
 	}
 	spec := &gpuv1.DCGMExporterSpec{ServiceMonitor: monitor}
 	require.ErrorContains(t, CheckManaged(spec, false), "requires HTTPS")
@@ -204,5 +208,40 @@ func TestServiceMonitorBasicAuthRequiresHTTPS(t *testing.T) {
 	monitor.Scheme = new(promv1.SchemeHTTPS)
 	require.NoError(t, CheckManaged(spec, false))
 	monitor.Scheme = new(promv1.Scheme("https"))
+	require.NoError(t, CheckManaged(spec, false))
+
+	for _, field := range []string{"username", "password"} {
+		for _, part := range []string{"name", "key"} {
+			t.Run(field+"."+part, func(t *testing.T) {
+				invalid := spec.DeepCopy()
+				auth := invalid.ServiceMonitor.BasicAuth
+				ref := &auth.Username
+				if field == "password" {
+					ref = &auth.Password
+				}
+				if part == "name" {
+					ref.Name = ""
+				} else {
+					ref.Key = ""
+				}
+				require.ErrorContains(t, CheckManaged(invalid, false), "basicAuth."+field+"."+part)
+			})
+		}
+	}
+}
+
+func TestWebConfigRequiresExplicitMonitorScheme(t *testing.T) {
+	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)}}
+	spec := &gpuv1.DCGMExporterSpec{ServiceMonitor: monitor}
+	require.NoError(t, CheckManaged(spec, false))
+	spec.WebConfig = webConfig
+	require.ErrorContains(t, CheckManaged(spec, false), "serviceMonitor.scheme")
+	monitor.Scheme = new(promv1.SchemeHTTP)
+	require.NoError(t, CheckManaged(spec, false))
+	monitor.Scheme = new(promv1.SchemeHTTPS)
+	require.NoError(t, CheckManaged(spec, false))
+	monitor.Scheme = nil
+	monitor.Enabled = new(false)
+	monitor.BasicAuth = &promv1.BasicAuth{}
 	require.NoError(t, CheckManaged(spec, false))
 }
