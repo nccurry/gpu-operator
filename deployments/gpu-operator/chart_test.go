@@ -182,3 +182,91 @@ operator:
 		})
 	}
 }
+
+// TestDCGMExporterWebConfig checks that dcgmExporter.webConfig reaches the CR only when a
+// Secret name is set, and that the chart asks for its key.
+func TestDCGMExporterWebConfig(t *testing.T) {
+	testCases := map[string]struct {
+		webConfig     string
+		wantWebConfig any
+	}{
+		"not set": {webConfig: "{name: \"\", key: \"\"}"},
+		"string values that resemble YAML scalars": {
+			webConfig:     `{name: "true", key: "0123"}`,
+			wantWebConfig: map[string]any{"name": "true", "key": "0123"},
+		},
+		"set": {
+			webConfig:     "{name: exporter-tls, key: web.yaml}",
+			wantWebConfig: map[string]any{"name": "exporter-tls", "key": "web.yaml"},
+		},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				values += "dcgmExporter: {webConfig: " + tc.webConfig + ", serviceMonitor: {scheme: https}}\n"
+
+				var exporter map[string]any
+				for _, doc := range helmTemplate(t, values) {
+					var object struct {
+						metav1.TypeMeta
+						Spec struct {
+							DCGMExporter map[string]any `json:"dcgmExporter"`
+						} `json:"spec"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
+					if object.Kind == kind {
+						exporter = object.Spec.DCGMExporter
+					}
+				}
+				require.NotNil(t, exporter)
+				require.Equal(t, tc.wantWebConfig, exporter["webConfig"])
+			})
+		}
+	}
+
+	for name, tc := range map[string]struct{ values, want string }{
+		"missing key":           {"webConfig: {name: exporter-tls}", "dcgmExporter.webConfig.key is required"},
+		"missing name":          {"webConfig: {key: web.yaml}", "dcgmExporter.webConfig.name is required"},
+		"missing scheme":        {"webConfig: {name: exporter-tls, key: web.yaml}", "dcgmExporter.serviceMonitor.scheme"},
+		"invalid scheme":        {"webConfig: {name: server, key: web.yaml}, serviceMonitor: {scheme: ftp}", "dcgmExporter.serviceMonitor.scheme"},
+		"cleartext credentials": {"serviceMonitor: {scheme: http, basicAuth: {password: {name: client, key: password}}}", "requires HTTPS"},
+		"shared password":       {"webConfig: {name: server, key: web.yaml}, serviceMonitor: {scheme: https, basicAuth: {password: {name: server, key: password}}}", "basicAuth.password must use a separate Secret"},
+		"shared client key":     {"webConfig: {name: server, key: web.yaml}, serviceMonitor: {scheme: https, tlsConfig: {keySecret: {name: server, key: client.key}}}", "tlsConfig.keySecret must use a separate Secret"},
+		"standalone user":       {"serviceMonitor: {basicAuthUser: reader}", "Secret selectors"},
+		"standalone users":      {"basicAuth: {users: {}}", "Secret selectors"},
+		"standalone TLS":        {"tlsServerConfig: {enabled: true}", "dcgmExporter.webConfig"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("helm"); err != nil {
+				t.Skip("helm binary not found in PATH")
+			}
+			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
+			cmd.Stdin = strings.NewReader("dcgmExporter: {" + tc.values + "}\n")
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), tc.want)
+		})
+	}
+}
+
+// helmTemplate renders the chart with values and returns its YAML documents.
+func helmTemplate(t *testing.T, values string) []string {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+		"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
+	cmd.Stdin = strings.NewReader(values)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, stderr.String())
+	return strings.Split(string(out), "\n---\n")
+}

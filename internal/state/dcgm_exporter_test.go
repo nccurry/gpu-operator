@@ -390,7 +390,7 @@ func TestDCGMExporterUserEnvOverridesOperatorEnv(t *testing.T) {
 func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 	s := newTestDCGMExporterState(t, false) // ServiceMonitor CRD not served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)}},
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -402,10 +402,10 @@ func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 func TestDCGMExporterServiceMonitorRendered(t *testing.T) {
 	s := newTestDCGMExporterState(t, true) // ServiceMonitor CRD served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{
 			Enabled:  new(true),
 			Interval: "15s",
-		},
+		}},
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -511,7 +511,7 @@ func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGM
 		Repository:     "nvcr.io/nvidia/k8s",
 		Image:          "dcgm-exporter",
 		Version:        "4.9.0",
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)}},
 	})
 	cr.UID = "exporter-owner"
 	ctx := t.Context()
@@ -557,7 +557,7 @@ func TestDCGMExporterDisabledRemovesServiceMonitor(t *testing.T) {
 		Repository:     "nvcr.io/nvidia/k8s",
 		Image:          "dcgm-exporter",
 		Version:        "4.9.0",
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)}},
 	})
 	cr.UID = "exporter-owner"
 	ctx := t.Context()
@@ -604,7 +604,7 @@ func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
 			})
 			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
 				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
-				ServiceMonitor: &nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+				ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)}},
 			})
 			cr.UID = "exporter-owner"
 			_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
@@ -629,23 +629,31 @@ func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
 	}
 }
 
-func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
+func TestDCGMExporterServiceMonitorEndpoint(t *testing.T) {
 	s := newTestDCGMExporterState(t, true)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		ServiceMonitor: &nvidiav1.ServiceMonitorConfig{
-			Enabled: new(true),
-			Relabelings: []*promv1.RelabelConfig{{
-				Action:       "replace",
-				Regex:        "(.*)",
-				SourceLabels: []promv1.LabelName{"__meta_kubernetes_pod_node_name"},
-				TargetLabel:  "instance",
-			}},
-			MetricRelabelings: []*promv1.RelabelConfig{{
-				Action:       "replace",
-				Regex:        "(.+)",
-				SourceLabels: []promv1.LabelName{"exported_namespace"},
-				TargetLabel:  "namespace",
-			}},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{
+			ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{
+				Enabled: new(true),
+				Relabelings: []*promv1.RelabelConfig{{
+					Action:       "replace",
+					Regex:        "(.*)",
+					SourceLabels: []promv1.LabelName{"__meta_kubernetes_pod_node_name"},
+					TargetLabel:  "instance",
+				}},
+				MetricRelabelings: []*promv1.RelabelConfig{{
+					Action:       "replace",
+					Regex:        "(.+)",
+					SourceLabels: []promv1.LabelName{"exported_namespace"},
+					TargetLabel:  "namespace",
+				}},
+			},
+			Scheme:    new(promv1.SchemeHTTPS),
+			TLSConfig: &promv1.SafeTLSConfig{ServerName: new("dcgm-exporter")},
+			BasicAuth: &promv1.BasicAuth{
+				Username: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "username"},
+				Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "password"},
+			},
 		},
 	})
 
@@ -669,6 +677,13 @@ func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
 	require.True(t, ok, "metricRelabelings must be rendered")
 	require.Len(t, metricRelabelings, 1)
 	assert.Equal(t, "namespace", metricRelabelings[0].(map[string]any)["targetLabel"])
+
+	// Compare as typed objects, because JSON keeps empty structs such as tlsConfig.ca.
+	var typed promv1.ServiceMonitor
+	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(sm.Object, &typed))
+	assert.Equal(t, cr.Spec.DCGMExporter.ServiceMonitor.Scheme, typed.Spec.Endpoints[0].Scheme)
+	assert.Equal(t, &promv1.TLSConfig{SafeTLSConfig: *cr.Spec.DCGMExporter.ServiceMonitor.TLSConfig}, typed.Spec.Endpoints[0].TLSConfig)
+	assert.Equal(t, cr.Spec.DCGMExporter.ServiceMonitor.BasicAuth, typed.Spec.Endpoints[0].BasicAuth)
 }
 
 func TestDCGMExporterServiceAnnotations(t *testing.T) {
@@ -754,6 +769,7 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 	tests := map[string]struct {
 		version     string
 		hostNetwork bool
+		webConfig   bool
 		wantLegacy  bool
 	}{
 		"4.8":                      {version: "4.8.4", wantLegacy: true},
@@ -762,6 +778,7 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 		"4.9 on the host network":  {version: "4.9.0", hostNetwork: true, wantLegacy: true},
 		"4.10":                     {version: "4.10.0"},
 		"4.10 on the host network": {version: "4.10.0", hostNetwork: true},
+		"4.10 with a web config":   {version: "4.10.0", webConfig: true},
 	}
 
 	for name, test := range tests {
@@ -785,6 +802,11 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 				HPCJobMapping:   &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)},
 				Env:             userEnv,
 			})
+			if test.webConfig {
+				cr.Spec.DCGMExporter.WebConfig = &nvidiav1.DCGMExporterWebConfig{
+					Name: "exporter-tls", Key: "web.yaml",
+				}
+			}
 			cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
 
 			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -836,6 +858,18 @@ func TestDCGMExporterConfigModes(t *testing.T) {
 			require.Equal(t, string(expected), data)
 			require.Equal(t, dcgmexporter.ConfigHash(expected), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 
+			webConfigVolume := corev1.Volume{Name: "web-config", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: "exporter-tls"},
+			}}
+			webConfigMount := corev1.VolumeMount{Name: "web-config", ReadOnly: true, MountPath: dcgmexporter.WebConfigDirectory}
+			if test.webConfig {
+				require.Contains(t, ds.Spec.Template.Spec.Volumes, webConfigVolume)
+				require.Contains(t, container.VolumeMounts, webConfigMount)
+			} else {
+				require.NotContains(t, ds.Spec.Template.Spec.Volumes, webConfigVolume)
+				require.NotContains(t, container.VolumeMounts, webConfigMount)
+			}
+
 			require.Equal(t, []corev1.ContainerPort{
 				{Name: "metrics", ContainerPort: 9400},
 				{Name: "health", ContainerPort: 9401},
@@ -862,13 +896,14 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 	key := client.ObjectKey{Namespace: namespace, Name: dcgmexporter.ConfigMapName}
 
 	tests := map[string]struct {
-		disabled bool
-		version  string
-		owned    bool
-		existing bool
-		hpc      bool
-		args     []string
-		env      []nvidiav1.EnvVar
+		disabled  bool
+		version   string
+		owned     bool
+		existing  bool
+		hpc       bool
+		webConfig bool
+		args      []string
+		env       []nvidiav1.EnvVar
 		// image replaces the repository, image and version fields when set.
 		image       string
 		wantErr     string
@@ -902,6 +937,10 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version: "4.10.0", hpc: true, args: []string{"--hpc-job-mapping-dir", "/custom/hpc"},
 			wantErr: `remove the dcgm-exporter arg "--hpc-job-mapping-dir"`, want: "absent",
 		},
+		"4.10 refuses a web config file arg while webConfig is set": {
+			version: "4.10.0", webConfig: true, args: []string{"--web-config-file", "/custom-web.yaml"},
+			wantErr: `remove the dcgm-exporter arg "--web-config-file"`, want: "absent",
+		},
 		"4.9 refuses a listen arg": {
 			version: "4.9.0", args: []string{"--address=:9600"}, wantErr: `remove the dcgm-exporter arg "--address=:9600"`, want: "absent",
 		},
@@ -911,6 +950,13 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		},
 		"4.9 passes an HPC directory arg through while HPC job mapping is off": {
 			version: "4.9.0", args: []string{"--hpc-job-mapping-dir", "/custom/hpc"}, want: "absent",
+		},
+		"4.9 refuses a web config": {
+			version: "4.9.0", webConfig: true, wantErr: "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later", want: "absent",
+		},
+		"4.9 with a web config fails and keeps an owned one": {
+			version: "4.9.0", webConfig: true, existing: true, owned: true,
+			wantErr: "spec.dcgmExporter.webConfig needs DCGM Exporter 4.10 or later", want: "kept",
 		},
 		"4.9 passes a config file env var through": {
 			version: "4.9.0", env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName, Value: "/custom.yaml"}}, want: "absent",
@@ -933,6 +979,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				HPCJobMapping: &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
 			})
 			cr.UID = "gpu-cluster-uid"
+			if test.webConfig {
+				cr.Spec.DCGMExporter.WebConfig = &nvidiav1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
+			}
 			if test.image != "" {
 				cr.Spec.DCGMExporter.Repository, cr.Spec.DCGMExporter.Image, cr.Spec.DCGMExporter.Version = "", "", ""
 				t.Setenv("DCGM_EXPORTER_IMAGE", test.image)
@@ -1019,4 +1068,76 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDCGMExporterHTTPSLifecycle follows one GPUCluster across image and credential changes.
+func TestDCGMExporterHTTPSLifecycle(t *testing.T) {
+	s, k8s := newTestDCGMExporterSyncState(t, true)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
+		WebConfig: &nvidiav1.DCGMExporterWebConfig{Name: "server", Key: "web.yaml"},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{
+			ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+			Scheme:               new(promv1.SchemeHTTPS),
+			BasicAuth: &promv1.BasicAuth{
+				Username: corev1.SecretKeySelector{Key: "username"},
+				Password: corev1.SecretKeySelector{Key: "password"},
+			},
+		},
+	})
+	cr.UID = "exporter-owner"
+	spec := cr.Spec.DCGMExporter
+	monitor := spec.ServiceMonitor
+	key := client.ObjectKey{Namespace: "test-operator", Name: dcgmExporterServiceMonitorName}
+	ctx := t.Context()
+	syncLogin := func(login string) {
+		t.Helper()
+		monitor.BasicAuth.Username.Name = login
+		monitor.BasicAuth.Password.Name = login
+		_, err := s.Sync(ctx, cr, draSupportedCatalog())
+		require.NoError(t, err)
+	}
+	check := func(login string) corev1.PodTemplateSpec {
+		t.Helper()
+		var sm promv1.ServiceMonitor
+		require.NoError(t, k8s.Get(ctx, key, &sm))
+		require.Len(t, sm.Spec.Endpoints, 1)
+		ep := sm.Spec.Endpoints[0]
+		require.Equal(t, "https", ep.Scheme.String())
+		require.NotNil(t, ep.BasicAuth)
+		require.Equal(t, login, ep.BasicAuth.Username.Name)
+		require.Equal(t, login, ep.BasicAuth.Password.Name)
+
+		var ds appsv1.DaemonSet
+		require.NoError(t, k8s.Get(ctx, key, &ds))
+		require.Contains(t, ds.Spec.Template.Spec.Volumes, corev1.Volume{
+			Name: "web-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "server"}},
+		})
+		return ds.Spec.Template
+	}
+
+	syncLogin("original")
+	installed := check("original")
+	spec.Version = "4.11.0"
+	syncLogin("original")
+	upgraded := check("original")
+	require.NotEqual(t, installed.Spec.Containers[0].Image, upgraded.Spec.Containers[0].Image)
+
+	// Changing only the client login must not roll the exporter.
+	syncLogin("replacement")
+	require.Equal(t, upgraded, check("replacement"))
+
+	monitor.BasicAuth.Password.Name = spec.WebConfig.Name
+	_, err := s.Sync(ctx, cr, draSupportedCatalog())
+	require.ErrorContains(t, err, "separate Secret")
+	require.Equal(t, upgraded, check("replacement"))
+
+	spec.Version = "4.10.0"
+	syncLogin("original")
+	require.Equal(t, installed, check("original"))
+
+	spec.Version = "4.9.0"
+	_, err = s.Sync(ctx, cr, draSupportedCatalog())
+	require.ErrorContains(t, err, "4.10 or later")
+	require.Equal(t, installed, check("original"))
 }
