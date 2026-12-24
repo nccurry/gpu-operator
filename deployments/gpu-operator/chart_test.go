@@ -318,7 +318,7 @@ func TestDCGMExporterWebConfig(t *testing.T) {
 				if kind == "GPUCluster" {
 					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
 				}
-				values += "dcgmExporter: {webConfig: " + tc.webConfig + "}\n"
+				values += "dcgmExporter: {webConfig: " + tc.webConfig + ", serviceMonitor: {scheme: https}}\n"
 
 				var exporter map[string]any
 				for _, doc := range helmTemplate(t, values) {
@@ -339,16 +339,27 @@ func TestDCGMExporterWebConfig(t *testing.T) {
 		}
 	}
 
-	for missing, value := range map[string]string{"key": "name: exporter-tls", "name": "key: web.yaml"} {
-		t.Run("missing "+missing, func(t *testing.T) {
+	for name, tc := range map[string]struct{ values, want string }{
+		"missing key":           {"webConfig: {name: exporter-tls}", "dcgmExporter.webConfig.key is required"},
+		"missing name":          {"webConfig: {key: web.yaml}", "dcgmExporter.webConfig.name is required"},
+		"missing scheme":        {"webConfig: {name: exporter-tls, key: web.yaml}", "dcgmExporter.serviceMonitor.scheme"},
+		"invalid scheme":        {"webConfig: {name: server, key: web.yaml}, serviceMonitor: {scheme: ftp}", "dcgmExporter.serviceMonitor.scheme"},
+		"cleartext credentials": {"serviceMonitor: {scheme: http, basicAuth: {password: {name: client, key: password}}}", "requires HTTPS"},
+		"shared password":       {"webConfig: {name: server, key: web.yaml}, serviceMonitor: {scheme: https, basicAuth: {password: {name: server, key: password}}}", "basicAuth.password must use a separate Secret"},
+		"shared client key":     {"webConfig: {name: server, key: web.yaml}, serviceMonitor: {scheme: https, tlsConfig: {keySecret: {name: server, key: client.key}}}", "tlsConfig.keySecret must use a separate Secret"},
+		"standalone user":       {"serviceMonitor: {basicAuthUser: reader}", "Secret selectors"},
+		"standalone users":      {"basicAuth: {users: {}}", "Secret selectors"},
+		"standalone TLS":        {"tlsServerConfig: {enabled: true}", "dcgmExporter.webConfig"},
+	} {
+		t.Run(name, func(t *testing.T) {
 			if _, err := exec.LookPath("helm"); err != nil {
 				t.Skip("helm binary not found in PATH")
 			}
 			cmd := exec.Command("helm", "template", "gpu-operator", ".", "--values", "-")
-			cmd.Stdin = strings.NewReader("dcgmExporter: {webConfig: {" + value + "}}\n")
+			cmd.Stdin = strings.NewReader("dcgmExporter: {" + tc.values + "}\n")
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err)
-			require.Contains(t, string(out), "dcgmExporter.webConfig."+missing+" is required")
+			require.Contains(t, string(out), tc.want)
 		})
 	}
 }

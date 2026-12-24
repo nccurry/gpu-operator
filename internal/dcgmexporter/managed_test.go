@@ -245,3 +245,29 @@ func TestWebConfigRequiresExplicitMonitorScheme(t *testing.T) {
 	monitor.BasicAuth = &promv1.BasicAuth{}
 	require.NoError(t, CheckManaged(spec, false))
 }
+
+// TestScrapeCredentialsStayOffExporter checks the Secret boundaries for both CRDs.
+func TestScrapeCredentialsStayOffExporter(t *testing.T) {
+	ref := func(name, key string) corev1.SecretKeySelector {
+		return corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}
+	}
+	key := ref("prometheus", "tls.key")
+	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{
+		ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+		Scheme:               new(promv1.SchemeHTTPS),
+		BasicAuth:            &promv1.BasicAuth{Username: ref("prometheus", "user"), Password: ref("prometheus", "password")},
+		TLSConfig:            &promv1.SafeTLSConfig{KeySecret: &key},
+	}
+	spec := &gpuv1.DCGMExporterSpec{WebConfig: webConfig, ServiceMonitor: monitor}
+	require.NoError(t, CheckManaged(spec, false))
+
+	monitor.BasicAuth.Password.Name = webConfig.Name
+	require.ErrorContains(t, CheckManaged(spec, false), "basicAuth.password must use a separate Secret")
+	monitor.BasicAuth.Password.Name = "prometheus"
+	key.Name = webConfig.Name
+	require.ErrorContains(t, CheckManaged(spec, false), "tlsConfig.keySecret must use a separate Secret")
+	monitor.BasicAuth = nil
+	require.ErrorContains(t, CheckManaged(spec, false), "tlsConfig.keySecret must use a separate Secret")
+	monitor.Enabled = new(false)
+	require.NoError(t, CheckManaged(spec, false))
+}

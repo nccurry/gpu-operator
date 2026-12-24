@@ -137,12 +137,25 @@ func checkServiceMonitor(spec *gpuv1.DCGMExporterSpec) error {
 		if err := checkBasicAuthSelector("username", sm.BasicAuth.Username); err != nil {
 			return err
 		}
-		return checkBasicAuthSelector("password", sm.BasicAuth.Password)
+		if err := checkBasicAuthSelector("password", sm.BasicAuth.Password); err != nil {
+			return err
+		}
 	}
 
 	// The Operator cannot infer the protocol from a reference to a web config Secret.
-	if spec.WebConfig != nil && scheme != "http" && scheme != "https" {
+	if spec.WebConfig == nil {
+		return nil
+	}
+	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("set dcgmExporter.serviceMonitor.scheme to http or https to match dcgmExporter.webConfig")
+	}
+
+	// Kubelet projects the entire web Secret, including any client credentials in it.
+	if sm.BasicAuth != nil && sm.BasicAuth.Password.Name == spec.WebConfig.Name {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth.password must use a separate Secret from dcgmExporter.webConfig")
+	}
+	if tls := sm.TLSConfig; tls != nil && tls.KeySecret != nil && tls.KeySecret.Name == spec.WebConfig.Name {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.tlsConfig.keySecret must use a separate Secret from dcgmExporter.webConfig")
 	}
 	return nil
 }

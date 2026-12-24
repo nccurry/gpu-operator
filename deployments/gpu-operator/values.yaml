@@ -398,6 +398,7 @@ dcgmExporter:
   # podLabelAllowlistRegex:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
+  # See docs/dcgm-exporter-https.md for installation, rotation and rollback.
   # Secret in the Operator namespace whose key holds the exporter web config, which turns on
   # TLS, basic auth or both for the metrics port. Requires exporter 4.10 or later. The Operator mounts the whole Secret
   # at /etc/dcgm-exporter/operator/web-config; point cert_file and key_file there.
@@ -416,7 +417,8 @@ dcgmExporter:
   # serviceMonitor also takes scheme, tlsConfig and basicAuth, which are copied to the
   # ServiceMonitor endpoint. Set scheme: https when the web config turns on TLS.
   # Basic authentication requires HTTPS and a Secret name and key for each of
-  # basicAuth.username and basicAuth.password.
+  # basicAuth.username and basicAuth.password. Keep client passwords and mTLS
+  # private keys in a different Secret from webConfig.
   serviceMonitor:
     enabled: true
     interval: 15s

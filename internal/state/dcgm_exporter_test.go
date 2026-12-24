@@ -1087,3 +1087,75 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		})
 	}
 }
+
+// TestDCGMExporterHTTPSLifecycle follows one GPUCluster across image and credential changes.
+func TestDCGMExporterHTTPSLifecycle(t *testing.T) {
+	s, k8s := newTestDCGMExporterSyncState(t, true)
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0",
+		WebConfig: &nvidiav1.DCGMExporterWebConfig{Name: "server", Key: "web.yaml"},
+		ServiceMonitor: &nvidiav1.DCGMExporterServiceMonitorConfig{
+			ServiceMonitorConfig: nvidiav1.ServiceMonitorConfig{Enabled: new(true)},
+			Scheme:               new(promv1.SchemeHTTPS),
+			BasicAuth: &promv1.BasicAuth{
+				Username: corev1.SecretKeySelector{Key: "username"},
+				Password: corev1.SecretKeySelector{Key: "password"},
+			},
+		},
+	})
+	cr.UID = "exporter-owner"
+	spec := cr.Spec.DCGMExporter
+	monitor := spec.ServiceMonitor
+	key := client.ObjectKey{Namespace: "test-operator", Name: dcgmExporterServiceMonitorName}
+	ctx := t.Context()
+	syncLogin := func(login string) {
+		t.Helper()
+		monitor.BasicAuth.Username.Name = login
+		monitor.BasicAuth.Password.Name = login
+		_, err := s.Sync(ctx, cr, draSupportedCatalog())
+		require.NoError(t, err)
+	}
+	check := func(login string) corev1.PodTemplateSpec {
+		t.Helper()
+		var sm promv1.ServiceMonitor
+		require.NoError(t, k8s.Get(ctx, key, &sm))
+		require.Len(t, sm.Spec.Endpoints, 1)
+		ep := sm.Spec.Endpoints[0]
+		require.Equal(t, "https", ep.Scheme.String())
+		require.NotNil(t, ep.BasicAuth)
+		require.Equal(t, login, ep.BasicAuth.Username.Name)
+		require.Equal(t, login, ep.BasicAuth.Password.Name)
+
+		var ds appsv1.DaemonSet
+		require.NoError(t, k8s.Get(ctx, key, &ds))
+		require.Contains(t, ds.Spec.Template.Spec.Volumes, corev1.Volume{
+			Name: "web-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "server"}},
+		})
+		return ds.Spec.Template
+	}
+
+	syncLogin("original")
+	installed := check("original")
+	spec.Version = "4.11.0"
+	syncLogin("original")
+	upgraded := check("original")
+	require.NotEqual(t, installed.Spec.Containers[0].Image, upgraded.Spec.Containers[0].Image)
+
+	// Changing only the client login must not roll the exporter.
+	syncLogin("replacement")
+	require.Equal(t, upgraded, check("replacement"))
+
+	monitor.BasicAuth.Password.Name = spec.WebConfig.Name
+	_, err := s.Sync(ctx, cr, draSupportedCatalog())
+	require.ErrorContains(t, err, "separate Secret")
+	require.Equal(t, upgraded, check("replacement"))
+
+	spec.Version = "4.10.0"
+	syncLogin("original")
+	require.Equal(t, installed, check("original"))
+
+	spec.Version = "4.9.0"
+	_, err = s.Sync(ctx, cr, draSupportedCatalog())
+	require.ErrorContains(t, err, "4.10 or later")
+	require.Equal(t, installed, check("original"))
+}

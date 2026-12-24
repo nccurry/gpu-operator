@@ -111,11 +111,28 @@ gpu-cluster
 
 {{/* An incomplete Secret reference must not silently disable HTTPS. */}}
 {{- define "gpu-operator.dcgmExporterWebConfig" -}}
-{{- with .Values.dcgmExporter.webConfig }}
+{{- $exporter := .Values.dcgmExporter }}
+{{- $monitor := $exporter.serviceMonitor | default dict }}
+{{- if or (hasKey $exporter "basicAuth") (hasKey $exporter "tlsServerConfig") (hasKey $monitor "basicAuthUser") }}
+{{- fail "Use dcgmExporter.webConfig for the server and dcgmExporter.serviceMonitor.basicAuth Secret selectors for Prometheus. The Operator does not create credentials." }}
+{{- end }}
+{{- if and $monitor.enabled $monitor.basicAuth (ne $monitor.scheme "https") }}
+{{- fail "dcgmExporter.serviceMonitor.basicAuth requires HTTPS. Set dcgmExporter.serviceMonitor.scheme to https" }}
+{{- end }}
+{{- with $exporter.webConfig }}
 {{- if or .name .key }}
 webConfig:
   name: {{ required "dcgmExporter.webConfig.name is required when key is set" .name | quote }}
   key: {{ required "dcgmExporter.webConfig.key is required when name is set" .key | quote }}
+{{- if and $monitor.enabled (not (has $monitor.scheme (list "http" "https"))) }}
+{{- fail "Set dcgmExporter.serviceMonitor.scheme to http or https to match dcgmExporter.webConfig" }}
+{{- end }}
+{{- if and $monitor.enabled (eq .name (($monitor.basicAuth).password).name) }}
+{{- fail "dcgmExporter.serviceMonitor.basicAuth.password must use a separate Secret from dcgmExporter.webConfig" }}
+{{- end }}
+{{- if and $monitor.enabled (eq .name (($monitor.tlsConfig).keySecret).name) }}
+{{- fail "dcgmExporter.serviceMonitor.tlsConfig.keySecret must use a separate Secret from dcgmExporter.webConfig" }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
