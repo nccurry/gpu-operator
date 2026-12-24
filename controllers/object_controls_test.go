@@ -2400,6 +2400,29 @@ func TestServiceMonitor(t *testing.T) {
 		Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "scrape-auth"}, Key: "password"},
 	}
 
+	t.Run("rotate and restore exporter client credentials", func(t *testing.T) {
+		k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(serviceMonitorCRD.DeepCopy()).Build()
+		monitor := &gpuv1.DCGMExporterServiceMonitorConfig{
+			ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+			Scheme:               new(promv1.SchemeHTTPS),
+			BasicAuth:            scrapeBasicAuth.DeepCopy(),
+		}
+		spec := gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{Enabled: new(true), ServiceMonitor: monitor}}
+		controller := newController(k8s, scheme, spec, "state-dcgm-exporter")
+		key := client.ObjectKey{Namespace: testNamespace, Name: testServiceMonitor}
+		for _, login := range []string{"original", "replacement", "original"} {
+			monitor.BasicAuth.Username.Name = login
+			monitor.BasicAuth.Password.Name = login
+			_, err := ServiceMonitor(controller)
+			require.NoError(t, err)
+			var found promv1.ServiceMonitor
+			require.NoError(t, k8s.Get(t.Context(), key, &found))
+			require.Len(t, found.Spec.Endpoints, 1)
+			require.Equal(t, "https", found.Spec.Endpoints[0].Scheme.String())
+			require.Equal(t, monitor.BasicAuth, found.Spec.Endpoints[0].BasicAuth)
+		}
+	})
+
 	tests := []struct {
 		description            string
 		stateName              string
