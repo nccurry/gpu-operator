@@ -25,6 +25,7 @@ import (
 	"github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -442,6 +443,11 @@ func (in *DCGMExporterSpec) DeepCopyInto(out *DCGMExporterSpec) {
 		in, out := &in.MetricsConfig, &out.MetricsConfig
 		*out = new(DCGMExporterMetricsConfig)
 		**out = **in
+	}
+	if in.ExporterConfig != nil {
+		in, out := &in.ExporterConfig, &out.ExporterConfig
+		*out = new(apiextensionsv1.JSON)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.WebConfig != nil {
 		in, out := &in.WebConfig, &out.WebConfig

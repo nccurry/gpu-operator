@@ -33,6 +33,15 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	legacy := IsLegacyImage(image)
 	env := settings.ContainerEnv(spec, legacy, logr.Discard())
 
+	// Native YAML overrides the generated defaults. RenderConfig reports parse errors.
+	config, _ := parseExporterConfig(spec)
+	if enabled, ok := lookup(config, "sources", "kubernetes", "pod_labels", "enabled").(bool); ok {
+		settings.EnablePodLabels = enabled
+	}
+	if enabled, ok := lookup(config, "sources", "kubernetes", "pod_uid").(bool); ok {
+		settings.EnablePodUID = enabled
+	}
+
 	values := make(map[string]string, len(env))
 	for _, variable := range env {
 		values[variable.Name] = exporterAccessValue(variable.Value, values)
@@ -45,10 +54,14 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	if !uidSet {
 		uid = strconv.FormatBool(settings.EnablePodUID)
 	}
-	virtual := values["KUBERNETES_VIRTUAL_GPUS"]
+	virtual, set := values["KUBERNETES_VIRTUAL_GPUS"]
+	if !set {
+		enabled, _ := lookup(config, "sources", "kubernetes", "virtual_gpus").(bool)
+		virtual = strconv.FormatBool(enabled)
+	}
 	kubernetes, set := values["DCGM_EXPORTER_KUBERNETES"]
 	if !set {
-		kubernetes = "true"
+		kubernetes = strconv.FormatBool(kubernetesEnrichmentEnabled(config))
 	}
 	metrics := values["DCGM_EXPORTER_CONFIGMAP_DATA"]
 
@@ -101,6 +114,24 @@ func APIAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	// file alone never authorizes Pod reads.
 	keepGrant := legacy && file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
 	return useKubernetes && (readLabels || readUID || readVirtual || keepGrant), metrics != "" && metrics != "none"
+}
+
+// The exporter accepts one metrics entry. Missing switches default to auto.
+// Quoted boolean values have the same meaning as YAML booleans.
+func kubernetesEnrichmentEnabled(config map[string]any) bool {
+	metrics, _ := config["metrics"].([]any)
+	if len(metrics) == 0 {
+		return true
+	}
+	entry, _ := metrics[0].(map[string]any)
+	switch value := lookup(entry, "enrichment", "kubernetes").(type) {
+	case bool:
+		return value
+	case string:
+		return !strings.EqualFold(strings.TrimSpace(value), "false")
+	default:
+		return true
+	}
 }
 
 // Resolve a direct kubelet reference only when its value is known. Unknown
