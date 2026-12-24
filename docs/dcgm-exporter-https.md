@@ -70,6 +70,14 @@ and Prometheus can switch protocols at different times. After the rollout,
 check that each replica lists the target as HTTPS and has scraped fresh GPU
 samples. A successful Helm upgrade alone cannot confirm this.
 
+If Prometheus keeps using the old protocol, check when each replica reloads
+its configuration. With Prometheus Operator, you can test a shorter interval
+such as `--watch-interval=15s` on the `config-reloader` sidecar before
+migration. Set it in your monitoring stack and preserve the other sidecar
+arguments. This changes how often the sidecar checks configuration for all
+jobs on that replica. The scrape interval stays the same, and the gap can
+still exceed 15 seconds.
+
 ## Rotate credentials
 
 1. Add a second user and bcrypt hash to the server Secret. Leave the old
