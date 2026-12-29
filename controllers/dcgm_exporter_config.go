@@ -48,6 +48,11 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 		return gpuv1.NotReady, err
 	}
 	if legacy {
+		// Fail here, before the DaemonSet state updates the exporter Pods, so a running
+		// exporter keeps its current config.
+		if err := dcgmexporter.CheckLegacyImageConfig(&config.DCGMExporter); err != nil {
+			return gpuv1.NotReady, err
+		}
 		// Older exporters don't read the ConfigMap. Leave one written for 4.10 in place: until
 		// the DaemonSet update rolls out, Pods may still mount it. The owner reference
 		// removes it with the ClusterPolicy.
@@ -98,6 +103,18 @@ func transformDCGMExporterConfigFile(obj *appsv1.DaemonSet, config *gpuv1.Cluste
 	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 		Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
 	})
+	if webConfig := config.DCGMExporter.WebConfig; webConfig != nil {
+		// Mount the whole Secret so the web config can name cert and key files from it.
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name: "web-config",
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: webConfig.Name,
+			}},
+		})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+			Name: "web-config", ReadOnly: true, MountPath: dcgmexporter.WebConfigDirectory,
+		})
+	}
 	container.Ports = append(container.Ports, corev1.ContainerPort{
 		Name: dcgmexporter.HealthPortName, ContainerPort: dcgmexporter.HealthPort,
 	})

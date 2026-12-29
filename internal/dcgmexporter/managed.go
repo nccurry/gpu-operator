@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -65,6 +67,12 @@ var managedSettings = []managedSetting{
 			"set hpcJobMapping.directory instead",
 		appliesTo: func(spec *gpuv1.DCGMExporterSpec, _ bool) bool { return spec.IsHPCJobMappingEnabled() },
 	},
+	{
+		env:       "DCGM_EXPORTER_WEB_CONFIG_FILE",
+		args:      []string{"web-config-file"},
+		reason:    "the web config file from webConfig for DCGM Exporter 4.10 and later",
+		appliesTo: func(spec *gpuv1.DCGMExporterSpec, legacy bool) bool { return !legacy && spec.WebConfig != nil },
+	},
 }
 
 func managedFor(spec *gpuv1.DCGMExporterSpec, legacy bool) []managedSetting {
@@ -94,10 +102,66 @@ func dropManagedEnv(spec *gpuv1.DCGMExporterSpec, legacy bool) (kept []gpuv1.Env
 	return kept, dropped
 }
 
-// CheckManaged returns an error if spec.Args set a managed setting, or spec.Env sets one
-// that is refused instead of dropped. The exporter parses flags with one or two leading
-// dashes, and with the value either in the same arg after = or in the next arg.
+func checkBasicAuthSelector(field string, ref corev1.SecretKeySelector) error {
+	if len(validation.IsDNS1123Subdomain(ref.Name)) != 0 {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth.%s.name must be a valid Secret name", field)
+	}
+	if len(validation.IsConfigMapKey(ref.Key)) != 0 {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth.%s.key must be a valid Secret key", field)
+	}
+	return nil
+}
+
+func checkServiceMonitor(spec *gpuv1.DCGMExporterSpec) error {
+	sm := spec.ServiceMonitor
+	if sm == nil || !sm.IsEnabled() {
+		return nil
+	}
+
+	scheme := sm.Scheme.String()
+	if err := sm.TLSConfig.Validate(); err != nil {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.tlsConfig: %w", err)
+	}
+	if sm.TLSConfig != nil && sm.TLSConfig.KeySecret != nil && scheme != "https" {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.tlsConfig with a client certificate requires HTTPS. Set dcgmExporter.serviceMonitor.scheme to https")
+	}
+
+	if sm.BasicAuth != nil {
+		if scheme != "https" {
+			return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth requires HTTPS; set dcgmExporter.serviceMonitor.scheme to https")
+		}
+		if err := checkBasicAuthSelector("username", sm.BasicAuth.Username); err != nil {
+			return err
+		}
+		if err := checkBasicAuthSelector("password", sm.BasicAuth.Password); err != nil {
+			return err
+		}
+	}
+
+	// The Operator cannot infer the protocol from a reference to a web config Secret.
+	if spec.WebConfig == nil {
+		return nil
+	}
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("set dcgmExporter.serviceMonitor.scheme to http or https to match dcgmExporter.webConfig")
+	}
+
+	// Kubelet projects the entire web Secret, including any client credentials in it.
+	if sm.BasicAuth != nil && sm.BasicAuth.Password.Name == spec.WebConfig.Name {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.basicAuth.password must use a separate Secret from dcgmExporter.webConfig")
+	}
+	if tls := sm.TLSConfig; tls != nil && tls.KeySecret != nil && tls.KeySecret.Name == spec.WebConfig.Name {
+		return fmt.Errorf("dcgmExporter.serviceMonitor.tlsConfig.keySecret must use a separate Secret from dcgmExporter.webConfig")
+	}
+	return nil
+}
+
+// CheckManaged validates the scrape configuration and rejects overrides of managed settings.
 func (s Settings) CheckManaged(spec *gpuv1.DCGMExporterSpec, legacy bool) error {
+	if err := checkServiceMonitor(spec); err != nil {
+		return err
+	}
+
 	managed := managedFor(spec, legacy)
 	env := s.ContainerEnv(spec, legacy, logr.Discard())
 	_, args := expandArgs(env, spec.Args)

@@ -22,12 +22,17 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr/funcr"
+	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-var hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+var (
+	hpcEnabled = &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)}
+	webConfig  = &gpuv1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
+)
 
 func TestDropManagedEnv(t *testing.T) {
 	env := []gpuv1.EnvVar{
@@ -35,12 +40,21 @@ func TestDropManagedEnv(t *testing.T) {
 		{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
 		{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom.yaml"},
 		{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: "/custom/hpc"},
+		{Name: "DCGM_EXPORTER_WEB_CONFIG_FILE", Value: "/custom-web.yaml"},
 	}
 	tests := map[string]struct {
 		legacy      bool
 		hpc         *gpuv1.DCGMExporterHPCJobMappingConfig
+		webConfig   *gpuv1.DCGMExporterWebConfig
 		wantDropped []string
 	}{
+		"before 4.10 with webConfig": {
+			legacy: true, webConfig: webConfig, wantDropped: []string{"DCGM_EXPORTER_LISTEN"},
+		},
+		"4.10 with webConfig": {
+			webConfig:   webConfig,
+			wantDropped: []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE", "DCGM_EXPORTER_WEB_CONFIG_FILE"},
+		},
 		"before 4.10": {
 			legacy: true, wantDropped: []string{"DCGM_EXPORTER_LISTEN"},
 		},
@@ -58,7 +72,7 @@ func TestDropManagedEnv(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc}
+			spec := &gpuv1.DCGMExporterSpec{Env: env, HPCJobMapping: test.hpc, WebConfig: test.webConfig}
 			kept, dropped := dropManagedEnv(spec, test.legacy)
 			require.Equal(t, test.wantDropped, dropped)
 			for _, e := range env {
@@ -71,11 +85,12 @@ func TestDropManagedEnv(t *testing.T) {
 
 func TestCheckManaged(t *testing.T) {
 	tests := map[string]struct {
-		legacy  bool
-		hpc     *gpuv1.DCGMExporterHPCJobMappingConfig
-		args    []string
-		env     []gpuv1.EnvVar
-		wantErr string
+		legacy    bool
+		hpc       *gpuv1.DCGMExporterHPCJobMappingConfig
+		webConfig bool
+		args      []string
+		env       []gpuv1.EnvVar
+		wantErr   string
 	}{
 		"no args":            {},
 		"other flags":        {args: []string{"-f", "/etc/custom.csv", "--collect-interval=10000"}},
@@ -136,11 +151,24 @@ func TestCheckManaged(t *testing.T) {
 		"HPC directory without HPC job mapping": {
 			args: []string{"--hpc-job-mapping-dir", "/custom/hpc"},
 		},
+		"expanded web config flag": {
+			webConfig: true, env: []gpuv1.EnvVar{{Name: "WEB_ARG", Value: "--web-config-file=/other.yaml"}},
+			args: []string{"$(WEB_ARG)"}, wantErr: `arg "--web-config-file"`,
+		},
+		"web config file with webConfig": {
+			webConfig: true, args: []string{"--web-config-file", "/web.yaml"}, wantErr: `arg "--web-config-file"`,
+		},
+		"web config file with webConfig before 4.10": {
+			legacy: true, webConfig: true, args: []string{"--web-config-file", "/web.yaml"},
+		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Args: test.args, Env: test.env, HPCJobMapping: test.hpc}
+			if test.webConfig {
+				spec.WebConfig = webConfig
+			}
 			err := Resolve(spec, Options{}).CheckManaged(spec, test.legacy)
 			if test.wantErr == "" {
 				require.NoError(t, err)
@@ -157,6 +185,86 @@ func names(env []gpuv1.EnvVar) []string {
 		names = append(names, e.Name)
 	}
 	return names
+}
+
+func TestServiceMonitorBasicAuthRequiresHTTPS(t *testing.T) {
+	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{
+		ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+		BasicAuth: &promv1.BasicAuth{
+			Username: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "login"}, Key: "user"},
+			Password: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "login"}, Key: "pass"},
+		},
+	}
+	spec := &gpuv1.DCGMExporterSpec{ServiceMonitor: monitor}
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "requires HTTPS")
+	monitor.Scheme = new(promv1.SchemeHTTP)
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "requires HTTPS")
+	monitor.Scheme = new(promv1.SchemeHTTPS)
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+	monitor.Scheme = new(promv1.Scheme("https"))
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+
+	for _, field := range []string{"username", "password"} {
+		for _, part := range []string{"name", "key"} {
+			t.Run(field+"."+part, func(t *testing.T) {
+				invalid := spec.DeepCopy()
+				auth := invalid.ServiceMonitor.BasicAuth
+				ref := &auth.Username
+				if field == "password" {
+					ref = &auth.Password
+				}
+				if part == "name" {
+					ref.Name = ""
+				} else {
+					ref.Key = ""
+				}
+				require.ErrorContains(t, Resolve(invalid, Options{}).CheckManaged(invalid, false), "basicAuth."+field+"."+part)
+			})
+		}
+	}
+}
+
+func TestWebConfigRequiresExplicitMonitorScheme(t *testing.T) {
+	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)}}
+	spec := &gpuv1.DCGMExporterSpec{ServiceMonitor: monitor}
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+	spec.WebConfig = webConfig
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "serviceMonitor.scheme")
+	monitor.Scheme = new(promv1.SchemeHTTP)
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+	monitor.Scheme = new(promv1.SchemeHTTPS)
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+	monitor.Scheme = nil
+	monitor.Enabled = new(false)
+	monitor.BasicAuth = &promv1.BasicAuth{}
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+}
+
+// TestScrapeCredentialsStayOffExporter checks the Secret boundaries for both CRDs.
+func TestScrapeCredentialsStayOffExporter(t *testing.T) {
+	ref := func(name, key string) corev1.SecretKeySelector {
+		return corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}
+	}
+	key := ref("prometheus", "tls.key")
+	cert := ref("prometheus", "tls.crt")
+	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{
+		ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+		Scheme:               new(promv1.SchemeHTTPS),
+		BasicAuth:            &promv1.BasicAuth{Username: ref("prometheus", "user"), Password: ref("prometheus", "password")},
+		TLSConfig:            &promv1.SafeTLSConfig{KeySecret: &key, Cert: promv1.SecretOrConfigMap{Secret: &cert}},
+	}
+	spec := &gpuv1.DCGMExporterSpec{WebConfig: webConfig, ServiceMonitor: monitor}
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+
+	monitor.BasicAuth.Password.Name = webConfig.Name
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "basicAuth.password must use a separate Secret")
+	monitor.BasicAuth.Password.Name = "prometheus"
+	key.Name = webConfig.Name
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "tlsConfig.keySecret must use a separate Secret")
+	monitor.BasicAuth = nil
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "tlsConfig.keySecret must use a separate Secret")
+	monitor.Enabled = new(false)
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
 }
 
 func TestManagedDiagnosticsHideValues(t *testing.T) {
@@ -176,4 +284,27 @@ func TestManagedDiagnosticsHideValues(t *testing.T) {
 	err := Resolve(spec, Options{}).CheckManaged(spec, false)
 	require.ErrorContains(t, err, "--config-file")
 	require.NotContains(t, err.Error(), "/private/path")
+}
+
+func TestScrapeClientCertificate(t *testing.T) {
+	key := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "client"}, Key: "tls.key"}
+	cert := promv1.SecretOrConfigMap{Secret: &corev1.SecretKeySelector{LocalObjectReference: key.LocalObjectReference, Key: "tls.crt"}}
+	tls := &promv1.SafeTLSConfig{KeySecret: key}
+	monitor := &gpuv1.DCGMExporterServiceMonitorConfig{
+		ServiceMonitorConfig: gpuv1.ServiceMonitorConfig{Enabled: new(true)},
+		Scheme:               new(promv1.SchemeHTTPS), TLSConfig: tls,
+	}
+	spec := &gpuv1.DCGMExporterSpec{ServiceMonitor: monitor}
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "without client cert")
+	tls.Cert, tls.KeySecret = cert, nil
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "without client key")
+	tls.KeySecret = key
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
+
+	monitor.Scheme = new(promv1.SchemeHTTP)
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "requires HTTPS")
+	monitor.Scheme = nil
+	require.ErrorContains(t, Resolve(spec, Options{}).CheckManaged(spec, false), "requires HTTPS")
+	monitor.Enabled = new(false)
+	require.NoError(t, Resolve(spec, Options{}).CheckManaged(spec, false))
 }

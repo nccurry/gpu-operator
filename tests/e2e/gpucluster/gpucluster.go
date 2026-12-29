@@ -68,6 +68,30 @@ var _ = e2eoperator.Describe("gpucluster", "gpucluster", ginkgo.Label("single-gp
 		e2eoperator.WaitForGPUClusterReady(ctx, install.Clients, e2eoperator.GPUClusterName)
 	})
 
+	ginkgo.It("validates exporter scrape settings at admission", func(ctx context.Context) {
+		const auth = `"basicAuth":{"username":{"name":"auth","key":"user"},"password":{"name":"auth","key":"password"}}`
+		for _, tc := range []struct {
+			monitor string
+			wantErr string
+		}{
+			{`{"enabled":true,"scheme":"http",` + auth + `}`, "basicAuth requires HTTPS"},
+			{`{"enabled":true,"scheme":"http","tlsConfig":{"keySecret":{"name":"client","key":"tls.key"}}}`, "client certificate requires HTTPS"},
+			{`{"enabled":true,"scheme":null}`, "Set serviceMonitor.scheme"},
+			{`{"enabled":true,"scheme":"https",` + auth + `}`, ""},
+			{`{"enabled":false,"scheme":null,` + auth + `}`, ""},
+		} {
+			patch := `{"spec":{"dcgmExporter":{"webConfig":{"name":"server","key":"web.yaml"},"serviceMonitor":` + tc.monitor + `}}}`
+			opts := metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}}
+			_, err := install.GPUClusters.Patch(ctx, e2eoperator.GPUClusterName, types.MergePatchType, []byte(patch), opts)
+			if tc.wantErr == "" {
+				framework.ExpectNoError(err, "monitor %s", tc.monitor)
+				continue
+			}
+			gomega.Expect(apierrors.IsInvalid(err)).To(gomega.BeTrue(), "expected a validation error, got %v", err)
+			gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.wantErr)))
+		}
+	})
+
 	ginkgo.It("does not restart operands repeatedly", func(ctx context.Context) {
 		e2eoperands.ExpectNoRepeatedOperandRestarts(ctx, install.Clients, operandSelectors)
 	})

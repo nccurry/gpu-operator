@@ -128,6 +128,7 @@ spec:
     config:
       name: {{ .Values.dcgmExporter.config.name }}
     {{- end }}
+    {{- include "gpu-operator.dcgmExporterWebConfig" . | trim | nindent 4 }}
   gpuConfigManager:
     enabled: {{ .Values.gpuConfigManager.enabled }}
     {{- if .Values.gpuConfigManager.config }}
