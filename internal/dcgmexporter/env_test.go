@@ -19,11 +19,125 @@ package dcgmexporter
 import (
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
+
+func TestEnv(t *testing.T) {
+	enabled := true
+	listen := corev1.EnvVar{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"}
+	kubernetes := corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}
+	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+	collectors := func(path string) corev1.EnvVar {
+		return corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: path}
+	}
+
+	testCases := map[string]struct {
+		spec gpuv1.DCGMExporterSpec
+		opts Options
+		want []corev1.EnvVar
+	}{
+		"defaults": {
+			want: []corev1.EnvVar{listen, kubernetes, collectors(DefaultCollectors), nodeName},
+		},
+		"custom metrics CSV": {
+			spec: gpuv1.DCGMExporterSpec{MetricsConfig: &gpuv1.DCGMExporterMetricsConfig{Name: "custom"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors("/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv"), nodeName},
+		},
+		"every optional setting, in order": {
+			spec: gpuv1.DCGMExporterSpec{
+				HPCJobMapping:   &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: &enabled},
+				EnablePodLabels: &enabled,
+				EnablePodUID:    &enabled,
+			},
+			opts: Options{RemoteHostEngine: "nvidia-dcgm:5555", EnableDRA: true},
+			want: []corev1.EnvVar{listen, kubernetes, collectors(DefaultCollectors), nodeName,
+				{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+				{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: gpuv1.DefaultDCGMJobMappingDir},
+				{Name: "KUBERNETES_ENABLE_DRA", Value: "true"},
+				{Name: "DCGM_EXPORTER_ENABLE_GPU_BIND_UNBIND_WATCH", Value: "true"},
+				{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+				{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"},
+				{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: ".*"},
+			},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, Resolve(&tc.spec, tc.opts).Env())
+		})
+	}
+}
+
+func TestMergeUserEnv(t *testing.T) {
+	custom := &gpuv1.DCGMExporterMetricsConfig{Name: "custom"}
+	operatorEnv := []corev1.EnvVar{
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+		{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/operator.csv"},
+	}
+
+	testCases := map[string]struct {
+		spec    gpuv1.DCGMExporterSpec
+		userEnv []gpuv1.EnvVar
+		want    []corev1.EnvVar
+	}{
+		"no user env": {
+			want: operatorEnv,
+		},
+		"an override is dropped from the operator's list and follows in the user's order": {
+			userEnv: []gpuv1.EnvVar{
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"},
+			},
+			want: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"},
+			},
+		},
+		"the former custom CSV path is rewritten": {
+			spec:    gpuv1.DCGMExporterSpec{MetricsConfig: custom},
+			userEnv: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
+			want: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv"},
+			},
+		},
+		"a name the user sets twice keeps the last entry": {
+			userEnv: []gpuv1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
+			},
+			want: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/operator.csv"},
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
+			},
+		},
+		"the former path is kept without a custom CSV": {
+			userEnv: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
+			want: []corev1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"},
+			},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := Resolve(&tc.spec, Options{})
+			env := append([]corev1.EnvVar{}, operatorEnv...)
+			assert.Equal(t, tc.want, s.MergeUserEnv(env, tc.userEnv, logr.Discard()))
+		})
+	}
+}
 
 func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 	podLabelsEnv := func(value string) gpuv1.EnvVar {
@@ -58,7 +172,7 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 			spec: gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{podLabelsEnv("$(LABELS)"), {Name: "LABELS", Value: "true"}}},
 		},
 		"empty path selects no file": {
-			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, Env: []gpuv1.EnvVar{{Name: ConfigFileEnvName}}},
+			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, Env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE"}}},
 			want: []string{".*"},
 		},
 		"empty filter never widens access": {
@@ -102,7 +216,7 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 		},
 		"config file selected by environment": {
 			spec: gpuv1.DCGMExporterSpec{EnablePodLabels: &enabled, Env: []gpuv1.EnvVar{
-				{Name: ConfigFileEnvName, Value: "/config.yaml"},
+				{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/config.yaml"},
 			}},
 		},
 		"config file selected by argument": {
@@ -133,12 +247,20 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			env := MetadataEnv(&tc.spec)
-			for _, v := range tc.spec.Env {
-				env = append(env, corev1.EnvVar{Name: v.Name, Value: v.Value})
-			}
-			overrides := ParseOverrides(env, tc.spec.Args)
-			assert.Equal(t, tc.want, overrides.PodLabelAllowlist(&tc.spec))
+			assert.Equal(t, tc.want, Resolve(&tc.spec, Options{}).PodLabelAllowlist)
 		})
 	}
+}
+
+func TestLastOverrideUsesEarlierVariables(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{
+		Env: []gpuv1.EnvVar{
+			{Name: PodLabelsEnvName, Value: "false"},
+			{Name: "EXPORT_LABELS", Value: "true"},
+			{Name: PodLabelsEnvName, Value: "$(EXPORT_LABELS)"},
+		},
+	}
+	settings := Resolve(spec, Options{})
+	assert.Equal(t, []string{".*"}, settings.PodLabelAllowlist)
+	assert.True(t, settings.APIAccess(spec).ReadsPods)
 }
