@@ -261,7 +261,7 @@ func TestDCGMExporterPodLabelAllowlistDefault(t *testing.T) {
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "0123"},
 	})
 
 	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
@@ -273,7 +273,7 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 
 	vol := findVolume(t, ds, "metrics-config")
 	require.NotNil(t, vol.ConfigMap)
-	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
+	assert.Equal(t, "0123", vol.ConfigMap.Name)
 	assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, vol.ConfigMap.Items)
 	var mounts []corev1.VolumeMount
 	for _, mount := range ds.Spec.Template.Spec.Containers[0].VolumeMounts {
@@ -964,14 +964,15 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 	key := client.ObjectKey{Namespace: namespace, Name: dcgmexporter.ConfigMapName}
 
 	tests := map[string]struct {
-		disabled  bool
-		version   string
-		owned     bool
-		existing  bool
-		hpc       bool
-		webConfig bool
-		args      []string
-		env       []nvidiav1.EnvVar
+		disabled       bool
+		version        string
+		exporterConfig string
+		owned          bool
+		existing       bool
+		hpc            bool
+		webConfig      bool
+		args           []string
+		env            []nvidiav1.EnvVar
 		// image replaces the repository, image and version fields when set.
 		image       string
 		wantErr     string
@@ -982,6 +983,10 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 		// kept (the Operator's, untouched) or absent.
 		want string
 	}{
+		"4.10 merges exporterConfig": {
+			version: "4.10.0", exporterConfig: `{"observability":{"logs":{"format":"json"}}}`,
+			want: "generated", wantInConfig: "format: json",
+		},
 		"4.10 creates it":                   {version: "4.10.0", want: "generated", wantInConfig: "schema: dcgm/v1"},
 		"4.11 uses the full schema version": {version: "4.11.0", want: "generated", wantInConfig: "schema: dcgm/1.0.0"},
 		// The env var overrides pod_labels.enabled, and the exporter refuses it without an allowlist.
@@ -1034,8 +1039,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 			version: "4.10.0", existing: true, owned: true, want: "generated",
 		},
 		// Pods from the 4.10 template may still mount it until the rollout finishes.
-		"4.9 keeps an owned one":          {version: "4.9.0", existing: true, owned: true, want: "kept"},
-		"4.9 keeps a user ConfigMap":      {version: "4.9.0", existing: true, want: "unchanged"},
+		"4.9 keeps an owned one":     {version: "4.9.0", existing: true, owned: true, want: "kept"},
+		"4.9 keeps a user ConfigMap": {version: "4.9.0", existing: true, want: "unchanged"},
+		"4.9 with exporterConfig fails and keeps an owned one": {
+			version: "4.9.0", exporterConfig: `{"observability":{"logs":{"format":"json"}}}`, existing: true, owned: true,
+			wantErr: "spec.dcgmExporter.exporterConfig needs DCGM Exporter 4.10 or later", want: "kept",
+		},
 		"disabled deletes an owned one":   {disabled: true, existing: true, owned: true, want: "absent"},
 		"disabled keeps a user ConfigMap": {disabled: true, existing: true, want: "unchanged"},
 	}
@@ -1048,6 +1057,9 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				HPCJobMapping: &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(test.hpc)},
 			})
 			cr.UID = "gpu-cluster-uid"
+			if test.exporterConfig != "" {
+				cr.Spec.DCGMExporter.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(test.exporterConfig)}
+			}
 			if test.webConfig {
 				cr.Spec.DCGMExporter.WebConfig = &nvidiav1.DCGMExporterWebConfig{Name: "exporter-tls", Key: "web.yaml"}
 			}
@@ -1128,6 +1140,12 @@ func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
 				require.NotEqual(t, stale, actual.Data)
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], "listen_health")
 				require.Contains(t, actual.Data[dcgmexporter.ConfigFileName], test.wantInConfig)
+				// The Pods would never roll to the written config if the hash came from a different one.
+				ds := &appsv1.DaemonSet{}
+				require.NoError(t, k8sClient.Get(context.Background(),
+					client.ObjectKey{Namespace: namespace, Name: "nvidia-dcgm-exporter-dra"}, ds))
+				require.Equal(t, dcgmexporter.ConfigHash([]byte(actual.Data[dcgmexporter.ConfigFileName])),
+					ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 				require.True(t, metav1.IsControlledBy(actual, cr), "the GPUCluster must control the ConfigMap")
 				if test.existing {
 					require.Equal(t, types.UID("configmap-uid"), updatedUID)
@@ -1201,7 +1219,19 @@ func TestDCGMExporterHTTPSLifecycle(t *testing.T) {
 	require.ErrorContains(t, err, "separate Secret")
 	require.Equal(t, upgraded, check("replacement"))
 
+	// Refuse an incompatible schema before replacing the workload or its config.
+	spec.ExporterConfig = &apiextensionsv1.JSON{Raw: []byte(`{"outputs":{"prometheus":{"schema":"dcgm/1.0.0"}}}`)}
+	syncLogin("replacement")
+	require.Equal(t, upgraded, check("replacement"))
 	spec.Version = "4.10.0"
+	_, err = s.Sync(ctx, cr, draSupportedCatalog())
+	require.ErrorContains(t, err, "dcgm/1.0.0 requires DCGM Exporter 4.11 or later")
+	require.Equal(t, upgraded, check("replacement"))
+	var config corev1.ConfigMap
+	require.NoError(t, k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: dcgmexporter.ConfigMapName}, &config))
+	require.Contains(t, config.Data[dcgmexporter.ConfigFileName], "schema: dcgm/1.0.0")
+
+	spec.ExporterConfig = nil
 	syncLogin("original")
 	require.Equal(t, installed, check("original"))
 
