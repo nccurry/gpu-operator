@@ -34,16 +34,7 @@ type Overrides map[string]string
 // ParseOverrides expands environment variables in container order. Expand
 // whole arguments before parsing flags, as a reference may supply a flag name.
 func ParseOverrides(env []corev1.EnvVar, args []string) Overrides {
-	values := make(Overrides, len(env))
-	for _, v := range env {
-		values[v.Name] = expand(v.Value, values)
-	}
-
-	expanded := make([]string, len(args))
-	for i, arg := range args {
-		expanded[i] = expand(arg, values)
-	}
-
+	values, expanded := expandArgs(env, args)
 	for len(expanded) > 0 {
 		name, value, consumed := nextFlag(expanded)
 		if consumed == 0 {
@@ -57,6 +48,8 @@ func ParseOverrides(env []corev1.EnvVar, args []string) Overrides {
 			values[PodUIDEnvName] = value
 		case "kubernetes", "k":
 			values[KubernetesEnvName] = value
+		case "kubernetes-virtual-gpus":
+			values[VirtualGPUsEnvName] = value
 		case "config-file":
 			values[ConfigFileEnvName] = value
 		case "configmap-data", "m":
@@ -67,6 +60,20 @@ func ParseOverrides(env []corev1.EnvVar, args []string) Overrides {
 	}
 
 	return values
+}
+
+// Expand each argument once against the environment before applying any flags.
+func expandArgs(env []corev1.EnvVar, args []string) (Overrides, []string) {
+	values := make(Overrides, len(env))
+	for _, v := range env {
+		values[v.Name] = expand(v.Value, values)
+	}
+
+	expanded := make([]string, len(args))
+	for i, arg := range args {
+		expanded[i] = expand(arg, values)
+	}
+	return values, expanded
 }
 
 // nextFlag stops at the first positional argument, just like the exporter.

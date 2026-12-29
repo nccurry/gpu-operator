@@ -421,6 +421,11 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 
 	logger := n.logger.WithValues("ConfigMap", obj.Name, "Namespace", obj.Namespace)
 
+	// The generic cleanup below deletes by name, but this ConfigMap name may belong to a user.
+	if obj.Name == dcgmexporter.ConfigMapName {
+		return syncDCGMExporterConfigMap(n, obj)
+	}
+
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
 		return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{EnsureAbsent: true})
@@ -1641,14 +1646,6 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
-func dcgmExporterOptions(config *gpuv1.ClusterPolicySpec) dcgmexporter.Options {
-	opts := dcgmexporter.Options{}
-	if config.DCGM.IsEnabled() {
-		opts.RemoteHostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
-	}
-	return opts
-}
-
 // TransformDCGMExporter transforms dcgm exporter daemonset with required config as per ClusterPolicy
 func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
 	// update validation container
@@ -1663,6 +1660,12 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		return err
 	}
 	obj.Spec.Template.Spec.Containers[0].Image = image
+
+	legacy := dcgmexporter.IsLegacyImage(image)
+	settings := dcgmexporter.Resolve(&config.DCGMExporter, dcgmExporterOptions(config))
+	if err := settings.CheckManaged(&config.DCGMExporter, legacy); err != nil {
+		return err
+	}
 
 	// update image pull policy
 	obj.Spec.Template.Spec.Containers[0].ImagePullPolicy = gpuv1.ImagePullPolicy(config.DCGMExporter.ImagePullPolicy)
@@ -1689,8 +1692,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Containers[0].Args = config.DCGMExporter.Args
 	}
 
+	// When DCGM runs on the host (DGX BaseOS), use the host network to reach it on localhost.
 	if !config.DCGM.IsEnabled() {
-		// case for DCGM running on the host itself(DGX BaseOS)
 		remoteEngine := getContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), dcgmexporter.RemoteHostEngineEnvName)
 		if remoteEngine != "" && strings.HasPrefix(remoteEngine, "localhost") {
 			// enable hostNetwork for communication with external DCGM using localhost
@@ -1712,8 +1715,6 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	if config.DCGMExporter.IsHostPIDEnabled() {
 		obj.Spec.Template.Spec.HostPID = true
 	}
-
-	settings := dcgmexporter.Resolve(&config.DCGMExporter, dcgmExporterOptions(config))
 
 	// configure HPC job mapping if enabled
 	if jobMappingDir := settings.HPCJobMappingDir; jobMappingDir != "" {
@@ -1777,9 +1778,12 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	// The asset sets no exporter env, so the Operator's and the user's variables are the whole list.
 	exporter := &obj.Spec.Template.Spec.Containers[0]
-	exporter.Env = settings.ContainerEnv(&config.DCGMExporter, n.logger)
+	exporter.Env = settings.ContainerEnv(&config.DCGMExporter, legacy, n.logger)
 
-	return nil
+	if legacy {
+		return nil
+	}
+	return transformDCGMExporterConfigFile(obj, config)
 }
 
 func addExtraAnnotations(obj *appsv1.DaemonSet, annotations map[string]string) {

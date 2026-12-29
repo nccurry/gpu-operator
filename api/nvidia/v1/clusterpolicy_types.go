@@ -1013,7 +1013,10 @@ type DCGMExporterSpec struct {
 	// +kubebuilder:validation:Pattern=[a-zA-Z0-9\-]+
 	Image string `json:"image,omitempty"`
 
-	// NVIDIA DCGM Exporter image tag
+	// NVIDIA DCGM Exporter image tag. The Operator reads the exporter version from the tag: a
+	// release below 4.10 is configured with env vars and probed at /health on port 9400; any
+	// other tag, including a digest or a custom tag, gets the generated config file and the
+	// health listener on port 9401. Pin DCGM Exporter 4.9 or older by its release tag.
 	// +kubebuilder:validation:Optional
 	Version string `json:"version,omitempty"`
 
@@ -1037,7 +1040,9 @@ type DCGMExporterSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:resourceRequirements"
 	Resources *ResourceRequirements `json:"resources,omitempty"`
 
-	// Optional: List of arguments
+	// Optional: List of arguments. The reconcile fails if an arg sets a setting the Operator
+	// manages: --address or -a always, --hpc-job-mapping-dir while hpcJobMapping is enabled,
+	// and --config-file with DCGM Exporter 4.10 or later.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Arguments"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"
@@ -1048,7 +1053,10 @@ type DCGMExporterSpec struct {
 	// queryable and should be preserved when modifying objects.
 	Annotations map[string]string `json:"annotations,omitempty"`
 
-	// Optional: List of environment variables
+	// Optional: List of environment variables. They override the Operator's exporter settings,
+	// except that the Operator ignores DCGM_EXPORTER_LISTEN, ignores DCGM_HPC_JOB_MAPPING_DIR
+	// while hpcJobMapping is enabled, and with DCGM Exporter 4.10 or later fails the reconcile
+	// on DCGM_EXPORTER_CONFIG_FILE.
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Environment Variables"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:advanced,urn:alm:descriptor:com.tectonic.ui:text"

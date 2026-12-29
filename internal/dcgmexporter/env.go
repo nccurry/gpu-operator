@@ -14,8 +14,6 @@
 # limitations under the License.
 **/
 
-// Package dcgmexporter builds the DCGM Exporter container env for both ClusterPolicy and
-// GPUCluster, so the two CRDs give the exporter the same settings from the same spec.
 package dcgmexporter
 
 import (
@@ -34,6 +32,7 @@ const DefaultCollectors = "/etc/dcgm-exporter/default-counters.csv"
 
 // Names of the exporter env vars that the Operator sets or reads.
 const (
+	VirtualGPUsEnvName       = "KUBERNETES_VIRTUAL_GPUS"
 	ListenEnvName            = "DCGM_EXPORTER_LISTEN"
 	KubernetesEnvName        = "DCGM_EXPORTER_KUBERNETES"
 	ConfigFileEnvName        = "DCGM_EXPORTER_CONFIG_FILE"
@@ -49,8 +48,12 @@ const (
 // Options holds the inputs that differ between the CRDs rather than coming from the
 // exporter spec.
 type Options struct {
+	// Image is the resolved exporter image, including any tag supplied by the environment.
+	Image string
 	// RemoteHostEngine is the standalone DCGM hostengine address, or empty to run DCGM embedded.
 	RemoteHostEngine string
+	// HostNetwork means the exporter runs on the node network.
+	HostNetwork bool
 	// EnableDRA makes the exporter resolve DRA-allocated devices through ResourceSlices.
 	EnableDRA bool
 }
@@ -59,6 +62,7 @@ type Options struct {
 type Settings struct {
 	Collectors        string
 	RemoteHostEngine  string
+	HostNetwork       bool
 	HPCJobMappingDir  string
 	EnableDRA         bool
 	EnablePodLabels   bool
@@ -71,6 +75,7 @@ func Resolve(spec *gpuv1.DCGMExporterSpec, opts Options) Settings {
 	s := Settings{
 		Collectors:       DefaultCollectors,
 		RemoteHostEngine: opts.RemoteHostEngine,
+		HostNetwork:      opts.HostNetwork,
 		EnableDRA:        opts.EnableDRA,
 		EnablePodLabels:  spec.IsPodLabelsEnabled(),
 		EnablePodUID:     spec.IsPodUIDEnabled(),
@@ -85,20 +90,29 @@ func Resolve(spec *gpuv1.DCGMExporterSpec, opts Options) Settings {
 		}
 	}
 
-	env := s.ContainerEnv(spec, logr.Discard())
+	image := opts.Image
+	if image == "" {
+		image, _ = gpuv1.ImagePath(spec)
+	}
+	// Expand references against the same variables the kubelet sees. The generated
+	// config path is an output, so it must not suppress the default label filter.
+	legacy := IsLegacyImage(image)
+	userEnv, _ := dropManagedEnv(spec, legacy)
+	var defaults []corev1.EnvVar
+	if legacy {
+		defaults = s.defaultEnv()
+	}
+	env := s.mergeUserEnv(defaults, userEnv, logr.Discard())
 	s.PodLabelAllowlist = ParseOverrides(env, spec.Args).PodLabelAllowlist(spec)
 	return s
 }
 
-// ContainerEnv applies user settings after the exporter defaults in Kubernetes expansion order.
-func (s Settings) ContainerEnv(spec *gpuv1.DCGMExporterSpec, logger logr.Logger) []corev1.EnvVar {
+func (s Settings) defaultEnv() []corev1.EnvVar {
 	env := []corev1.EnvVar{
 		{Name: ListenEnvName, Value: ":9400"},
 		{Name: KubernetesEnvName, Value: "true"},
 		{Name: CollectorsEnvName, Value: s.Collectors},
-		{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
-			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
-		}},
+		nodeNameEnv(),
 	}
 	if s.RemoteHostEngine != "" {
 		env = append(env, corev1.EnvVar{Name: RemoteHostEngineEnvName, Value: s.RemoteHostEngine})
@@ -127,7 +141,31 @@ func (s Settings) ContainerEnv(spec *gpuv1.DCGMExporterSpec, logger logr.Logger)
 			Value: strings.Join(s.PodLabelAllowlist, ","),
 		})
 	}
-	return s.mergeUserEnv(env, spec.Env, logger)
+	return env
+}
+
+// nodeNameEnv returns the NODE_NAME variable, which every exporter version reads for the
+// hostname label and to watch only the node's own Pods.
+func nodeNameEnv() corev1.EnvVar {
+	return corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+}
+
+// ContainerEnv builds the environment used for argument expansion and deployment.
+// On 4.10 and later, the generated config path comes last. CheckManaged rejects
+// user-supplied config paths before deployment.
+func (s Settings) ContainerEnv(spec *gpuv1.DCGMExporterSpec, legacy bool, logger logr.Logger) []corev1.EnvVar {
+	userEnv, dropped := dropManagedEnv(spec, legacy)
+	if len(dropped) > 0 {
+		logger.V(consts.LogLevelWarning).Info("The Operator ignores these settings because it manages them. Remove them from spec.dcgmExporter.env", "names", dropped)
+	}
+
+	if legacy {
+		return s.mergeUserEnv(s.defaultEnv(), userEnv, logger)
+	}
+	env := s.mergeUserEnv([]corev1.EnvVar{nodeNameEnv()}, userEnv, logger)
+	return append(env, corev1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
 }
 
 // mergeUserEnv applies overrides in user order so values can refer to earlier

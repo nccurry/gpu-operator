@@ -70,7 +70,7 @@ func TestEnv(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, Resolve(&tc.spec, tc.opts).ContainerEnv(&tc.spec, logr.Discard()))
+			assert.Equal(t, tc.want, Resolve(&tc.spec, tc.opts).ContainerEnv(&tc.spec, true, logr.Discard()))
 		})
 	}
 }
@@ -272,9 +272,21 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, Resolve(&tc.spec, Options{}).PodLabelAllowlist)
+			// Only legacy images accept a user-supplied config file.
+			opts := Options{Image: "dcgm-exporter:4.9.0"}
+			assert.Equal(t, tc.want, Resolve(&tc.spec, opts).PodLabelAllowlist)
 		})
 	}
+}
+
+func TestGeneratedFileDoesNotGrantPodAccess(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{
+		Image: "dcgm-exporter", Version: "4.10.0", Repository: "nvcr.io/nvidia/k8s",
+		EnablePodUID: new(true), Args: []string{"--kubernetes-enable-pod-uid=false"},
+	}
+	access := Resolve(spec, Options{}).APIAccess(spec)
+	assert.False(t, access.ReadsPods)
+	assert.False(t, access.ReadsConfigMap)
 }
 
 func TestLastOverrideUsesEarlierVariables(t *testing.T) {
@@ -301,7 +313,7 @@ func TestCollectorsOverride(t *testing.T) {
 
 	for _, dra := range []bool{false, true} {
 		s := Settings{EnableDRA: dra}
-		env := s.ContainerEnv(&gpuv1.DCGMExporterSpec{Env: userEnv}, logr.Discard())
+		env := s.ContainerEnv(&gpuv1.DCGMExporterSpec{Env: userEnv}, true, logr.Discard())
 		values := ParseOverrides(env, nil)
 		assert.Equal(t, "/etc/old.csv", values[CollectorsEnvName])
 		assert.Equal(t, "/etc/custom/counters.csv", values["METRICS_FILE"])
@@ -310,9 +322,21 @@ func TestCollectorsOverride(t *testing.T) {
 	t.Run("a self-reference reads the intermediate file", func(t *testing.T) {
 		userEnv[4].Value = "$(METRICS_FILE).bak"
 		s := Settings{}
-		env := s.ContainerEnv(&gpuv1.DCGMExporterSpec{Env: userEnv}, logr.Discard())
+		env := s.ContainerEnv(&gpuv1.DCGMExporterSpec{Env: userEnv}, true, logr.Discard())
 		values := ParseOverrides(env, nil)
 		assert.Equal(t, "/etc/old.csv", values[CollectorsEnvName])
 		assert.Equal(t, "/etc/custom/intermediate.csv.bak", values["METRICS_FILE"])
 	})
+}
+
+// An ignored listen override must not turn off the default through a reference.
+func TestLegacyAllowlistUsesManagedEnvironment(t *testing.T) {
+	spec := &gpuv1.DCGMExporterSpec{
+		Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+		EnablePodLabels: new(true),
+		Env:             []gpuv1.EnvVar{{Name: ListenEnvName, Value: "false"}},
+		Args:            []string{"--kubernetes-enable-pod-labels=$(DCGM_EXPORTER_LISTEN)"},
+	}
+	settings := Resolve(spec, Options{})
+	assert.Equal(t, []string{".*"}, settings.PodLabelAllowlist)
 }
