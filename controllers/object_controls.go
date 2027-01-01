@@ -4762,6 +4762,28 @@ func crdExists(n ClusterPolicyController, name string) (bool, error) {
 	return true, nil
 }
 
+// applyDCGMExporterServiceMonitorEdits applies the common ServiceMonitor edits and the
+// DCGM Exporter endpoint's scrape scheme, TLS and basic auth settings.
+func applyDCGMExporterServiceMonitorEdits(desired *gpuv1.DCGMExporterServiceMonitorConfig, sm *promv1.ServiceMonitor) {
+	if desired == nil || sm == nil {
+		return
+	}
+	applyServiceMonitorCustomEdits(&desired.ServiceMonitorConfig, sm)
+	if len(sm.Spec.Endpoints) == 0 {
+		return
+	}
+	endpoint := &sm.Spec.Endpoints[0]
+	if desired.Scheme != nil {
+		endpoint.Scheme = desired.Scheme
+	}
+	if desired.TLSConfig != nil {
+		endpoint.TLSConfig = &promv1.TLSConfig{SafeTLSConfig: *desired.TLSConfig}
+	}
+	if desired.BasicAuth != nil {
+		endpoint.BasicAuth = desired.BasicAuth
+	}
+}
+
 func applyServiceMonitorCustomEdits(desiredState *gpuv1.ServiceMonitorConfig, currentState *promv1.ServiceMonitor) {
 	if currentState == nil || desiredState == nil {
 		return
@@ -4850,7 +4872,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 		}
 
 		// Apply custom edits for DCGM Exporter
-		applyServiceMonitorCustomEdits(serviceMonitor, obj)
+		applyDCGMExporterServiceMonitorEdits(serviceMonitor, obj)
 	}
 
 	if n.stateNames[state] == "state-operator-metrics" {
