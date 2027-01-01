@@ -31,9 +31,11 @@ type Access struct {
 }
 
 // APIAccess follows the container's environment order, then applies
-// exporter flags. Disabling Kubernetes enrichment stops the Pod informer.
+// exporter flags. The Pod informer also serves virtual GPU attribution.
 func (s Settings) APIAccess(spec *gpuv1.DCGMExporterSpec) Access {
-	env := s.ContainerEnv(spec, logr.Discard())
+	image, _ := gpuv1.ImagePath(spec)
+	legacy := IsLegacyImage(image)
+	env := s.ContainerEnv(spec, legacy, logr.Discard())
 
 	values := ParseOverrides(env, spec.Args)
 	labels, labelsSet := values[PodLabelsEnvName]
@@ -44,6 +46,7 @@ func (s Settings) APIAccess(spec *gpuv1.DCGMExporterSpec) Access {
 	if !uidSet {
 		uid = strconv.FormatBool(s.EnablePodUID)
 	}
+	virtual := values[VirtualGPUsEnvName]
 	kubernetes, set := values[KubernetesEnvName]
 	if !set {
 		kubernetes = "true"
@@ -53,11 +56,17 @@ func (s Settings) APIAccess(spec *gpuv1.DCGMExporterSpec) Access {
 	file := values[ConfigFileEnvName]
 
 	useKubernetes, _ := strconv.ParseBool(kubernetes)
+	readVirtual, _ := strconv.ParseBool(virtual)
+	// Before 4.11, virtual GPU attribution used only the kubelet socket.
+	if readVirtual {
+		older, _ := exporterBefore(image, 4, 11)
+		readVirtual = !older
+	}
 	readLabels, _ := strconv.ParseBool(labels)
 	readUID, _ := strconv.ParseBool(uid)
 	// An external file can enable the other feature. Preserve an explicit
 	// ClusterPolicy grant until both features are overridden. Selecting a
 	// file alone never authorizes Pod reads.
-	keepGrant := file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
-	return Access{ReadsPods: useKubernetes && (readLabels || readUID || keepGrant), ReadsConfigMap: metrics != "" && metrics != "none"}
+	keepGrant := legacy && file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
+	return Access{ReadsPods: useKubernetes && (readLabels || readUID || readVirtual || keepGrant), ReadsConfigMap: metrics != "" && metrics != "none"}
 }
