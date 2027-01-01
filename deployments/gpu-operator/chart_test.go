@@ -17,7 +17,9 @@
 package gpuoperator
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -25,9 +27,13 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
+
+	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
@@ -46,23 +52,30 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
-// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
-func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+// helmTemplate renders the chart in the gpu-operator namespace and returns its YAML documents.
+// It reports DRA as served, which only the GPUCluster checks read.
+func helmTemplate(t *testing.T, values string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator", "--values", "-")
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+		"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
 	cmd.Stdin = strings.NewReader(values)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	require.NoError(t, err, stderr.String())
+	return strings.Split(string(out), "\n---\n")
+}
 
+// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
+func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+	t.Helper()
 	var deployment *appsv1.Deployment
 	var pdb *policyv1.PodDisruptionBudget
-	for doc := range strings.SplitSeq(string(out), "\n---\n") {
+	for _, doc := range helmTemplate(t, values) {
 		var meta metav1.PartialObjectMetadata
 		require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
 		if meta.Name != "gpu-operator" {
@@ -183,6 +196,90 @@ operator:
 	}
 }
 
+// TestDCGMExporterConfigValues checks that dcgmExporter.config selects the custom metrics
+// CSV and dcgmExporter.exporterConfig reaches the exporterConfig field.
+func TestDCGMExporterConfigValues(t *testing.T) {
+	csvValues := `config: {name: "0123", create: true, data: "DCGM_FI_DEV_GPU_TEMP, gauge, temperature"}`
+	overlayValues := "exporterConfig: {observability: {logs: {format: json}}}"
+	// Kubernetes names stay strings even when YAML would parse them as numbers.
+	csvConfig := map[string]any{"name": "0123"}
+	overlay := map[string]any{"observability": map[string]any{"logs": map[string]any{"format": "json"}}}
+
+	testCases := map[string]struct {
+		exporterValues    string
+		wantConfig        any
+		wantExporterYAML  any
+		wantCSVConfigMaps int
+	}{
+		"no config":    {},
+		"CSV only":     {exporterValues: csvValues, wantConfig: csvConfig, wantCSVConfigMaps: 1},
+		"overlay only": {exporterValues: overlayValues, wantExporterYAML: overlay},
+		"CSV and overlay": {
+			exporterValues:    csvValues + ", " + overlayValues,
+			wantConfig:        csvConfig,
+			wantExporterYAML:  overlay,
+			wantCSVConfigMaps: 1,
+		},
+		"exporter YAML under config is not passed on": {
+			exporterValues: `config: {name: "0123", observability: {logs: {format: json}}}`,
+			wantConfig:     csvConfig,
+		},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				if tc.exporterValues != "" {
+					values += "dcgmExporter: {" + tc.exporterValues + "}\n"
+				}
+
+				var exporter map[string]any
+				csvConfigMaps := 0
+				for _, doc := range helmTemplate(t, values) {
+					var object struct {
+						metav1.TypeMeta
+						Spec struct {
+							DCGMExporter map[string]any `json:"dcgmExporter"`
+						} `json:"spec"`
+						Metadata metav1.ObjectMeta `json:"metadata"`
+						Data     map[string]string `json:"data"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &object))
+					switch {
+					case object.Kind == kind:
+						exporter = object.Spec.DCGMExporter
+					case object.Kind == "ConfigMap" && object.Data["dcgm-metrics.csv"] != "":
+						require.Equal(t, csvConfig["name"], object.Metadata.Name)
+						csvConfigMaps++
+					}
+				}
+				require.NotNil(t, exporter)
+				require.Equal(t, tc.wantConfig, exporter["config"])
+				require.Equal(t, tc.wantExporterYAML, exporter["exporterConfig"])
+				require.Equal(t, tc.wantCSVConfigMaps, csvConfigMaps)
+			})
+		}
+	}
+}
+
+func TestDCGMExporterCSVInstall(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	// helm template omits the installation notes.
+	cmd := exec.Command("helm", "install", "gpu-operator", ".", "--dry-run=client",
+		"--set", "dcgmExporter.config.name=custom-metrics")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Contains(t, string(out), "custom-metrics")
+	require.NotContains(t, string(out), "dcgmExporter.config is deprecated")
+}
+
 // TestDCGMExporterWebConfig checks that dcgmExporter.webConfig reaches the CR only when a
 // Secret name is set, and that the chart asks for its key.
 func TestDCGMExporterWebConfig(t *testing.T) {
@@ -266,19 +363,86 @@ func TestDCGMExporterWebConfig(t *testing.T) {
 	}
 }
 
-// helmTemplate renders the chart with values and returns its YAML documents.
-func helmTemplate(t *testing.T, values string) []string {
-	t.Helper()
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm binary not found in PATH")
-	}
+// TestDCGMExporterConfigDefaults compares the documented examples with the renderer.
+func TestDCGMExporterConfigDefaults(t *testing.T) {
+	defaults := configExample(t, "Generated defaults")
+	sources := configExample(t, "Optional sources")
 
-	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
-		"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
-	cmd.Stdin = strings.NewReader(values)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	require.NoError(t, err, stderr.String())
-	return strings.Split(string(out), "\n---\n")
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{}, dcgmexporter.Options{})
+	require.NoError(t, err)
+	require.Equal(t, unmarshal(t, generated), defaults)
+
+	on := new(true)
+	generated, err = dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{
+		EnablePodLabels: on,
+		EnablePodUID:    on,
+		HPCJobMapping:   &gpuv1.DCGMExporterHPCJobMappingConfig{Enabled: on},
+	}, dcgmexporter.Options{RemoteHostEngine: "nvidia-dcgm:5555", EnableDRA: true})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"sources": unmarshal(t, generated)["sources"]}, sources)
+}
+
+// TestDCGMExporterLogExample checks that the OTLP example adds a log output
+// without replacing the generated Prometheus output.
+func TestDCGMExporterLogExample(t *testing.T) {
+	example := configExample(t, "OTLP logs")
+	exporterConfig, err := json.Marshal(example["exporterConfig"])
+	require.NoError(t, err)
+
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{
+		ExporterConfig: &apiextensionsv1.JSON{Raw: exporterConfig},
+	}, dcgmexporter.Options{Image: "dcgm-exporter:4.11.0"})
+	require.NoError(t, err)
+	config := unmarshal(t, generated)
+	outputs := config["outputs"].(map[string]any)
+	require.Equal(t, "dcgm/1.0.0", outputs["prometheus"].(map[string]any)["schema"])
+	require.Equal(t, map[string]any{
+		"type":     "otlp",
+		"schema":   "nvidia/0.1.0",
+		"endpoint": "https://collector.example.com/v1/logs",
+	}, outputs["collector"])
+	dcgm := config["sources"].(map[string]any)["dcgm"].(map[string]any)
+	require.Equal(t, []any{map[string]any{"output": "collector"}}, dcgm["embedded_log"].(map[string]any)["outputs"])
+}
+
+// TestDCGMExporterConfigExample checks that the exporterConfig example in the guide
+// replaces the CSV metrics file with inline fields, as its comment says.
+func TestDCGMExporterConfigExample(t *testing.T) {
+	example := configExample(t, "Inline metrics")
+	exporterConfig, err := json.Marshal(example["exporterConfig"])
+	require.NoError(t, err)
+
+	generated, err := dcgmexporter.RenderConfig(&gpuv1.DCGMExporterSpec{
+		MetricsConfig:  &gpuv1.DCGMExporterMetricsConfig{Name: "custom-metrics"},
+		ExporterConfig: &apiextensionsv1.JSON{Raw: exporterConfig},
+	}, dcgmexporter.Options{})
+	require.NoError(t, err)
+	config := unmarshal(t, generated)
+	metrics := config["metrics"].([]any)
+	require.Len(t, metrics, 1)
+	entry := metrics[0].(map[string]any)
+	require.NotContains(t, entry, "file")
+	require.Len(t, entry["fields"], 2)
+	require.Equal(t, example["exporterConfig"].(map[string]any)["observability"], config["observability"])
+}
+
+func configExample(t *testing.T, heading string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile("../../docs/dcgm-exporter-config.md")
+	require.NoError(t, err)
+	_, section, ok := strings.Cut(string(data), "## "+heading+"\n")
+	require.True(t, ok, "missing section %s", heading)
+	section, _, _ = strings.Cut(section, "\n## ")
+	_, block, ok := strings.Cut(section, "```yaml\n")
+	require.True(t, ok, "missing YAML in %s", heading)
+	block, _, ok = strings.Cut(block, "\n```")
+	require.True(t, ok, "unterminated YAML in %s", heading)
+	return unmarshal(t, []byte(block))
+}
+
+func unmarshal(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &out))
+	return out
 }

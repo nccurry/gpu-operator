@@ -577,7 +577,10 @@ spec:
     {{- end }}
     {{- if and (.Values.dcgmExporter.config) (.Values.dcgmExporter.config.name) }}
     config:
-      name: {{ .Values.dcgmExporter.config.name }}
+      name: {{ .Values.dcgmExporter.config.name | quote }}
+    {{- end }}
+    {{- with .Values.dcgmExporter.exporterConfig }}
+    exporterConfig: {{- toYaml . | nindent 6 }}
     {{- end }}
     {{- include "gpu-operator.dcgmExporterWebConfig" . | trim | nindent 4 }}
     {{- if .Values.dcgmExporter.serviceMonitor }}

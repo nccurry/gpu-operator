@@ -394,6 +394,8 @@ dcgmExporter:
   # On 4.9, --config-file or DCGM_EXPORTER_CONFIG_FILE can select YAML
   # bundled in a custom image. dcgmExporter.config mounts a metrics CSV.
   # podLabelAllowlistRegex overrides the filter in that YAML file.
+  # On 4.10 and later, exporterConfig.sources.kubernetes.pod_labels.allow
+  # overrides the generated allowlist. An explicit exporter env var takes precedence.
   enablePodLabels: false
   enablePodUID: false
   # podLabelAllowlistRegex:
@@ -439,8 +441,8 @@ dcgmExporter:
     #   regex: (.+)
     #   targetLabel: namespace
     #   action: replace
-  # DCGM Exporter configuration
-  # This block is used to configure DCGM Exporter to emit a customized list of metrics.
+  # DCGM Exporter custom metrics CSV
+  # On DCGM Exporter 4.10 and later, exporterConfig.metrics replaces the CSV metrics list.
   # Use "name" to either point to an existing ConfigMap or to create a new one with a
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
@@ -463,6 +465,18 @@ dcgmExporter:
       # Clocks
       # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
       # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
+
+  # Exporter 4.10 and later. Use config for a metrics CSV and exporterConfig for YAML.
+  # Maps merge by key. Lists replace the generated list. CLI flags override environment
+  # variables, which override this YAML. The Operator controls the listener and mount paths.
+  # The Operator stores this YAML in a ConfigMap. Never include credentials.
+  # Example for JSON logs
+  # exporterConfig:
+  #   observability:
+  #     logs:
+  #       format: json
+  # See docs/dcgm-exporter-config.md for examples, managed settings and rollback.
+  exporterConfig: {}
 gfd:
   enabled: true
   repository: nvcr.io/nvidia
